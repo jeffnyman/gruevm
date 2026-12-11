@@ -148,7 +148,7 @@ public final class InstructionDecoder {
      * signed 14-bit offset. The sign extension is the part to get wrong: the
      * short form can only go forward, so every loop uses the long one.
      */
-    static Branch readBranch(ZMemory memory, int at) {
+    public static Branch readBranch(ZMemory memory, int at) {
         int first = memory.readByte(at);
         boolean onTrue = (first & 0x80) != 0;
 
@@ -163,8 +163,8 @@ public final class InstructionDecoder {
         return new Branch(onTrue, offset);
     }
 
-    // [zm 4.7] One byte when bit 6 is set, two otherwise.
-    static int branchLength(ZMemory memory, int at) {
+    /** [zm 4.7] How long the branch data at {@code at} is: one byte when bit 6 is set, two otherwise. */
+    public static int branchLength(ZMemory memory, int at) {
         return (memory.readByte(at) & 0x40) != 0 ? 1 : 2;
     }
 
