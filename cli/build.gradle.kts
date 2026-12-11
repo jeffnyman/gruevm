@@ -4,7 +4,7 @@ plugins {
 }
 
 dependencies {
-    implementation(project(":zmachine"))
+    implementation(project(":accept"))
     testImplementation(testFixtures(project(":zmachine")))
 }
 

@@ -38,6 +38,7 @@ public final class Main {
 
     private static final String USAGE = """
             usage: gruevm <story-file> [options]
+                   gruevm --accept <script> [--update | --resume]
 
             Given a story file alone, gruevm describes it. With --run it plays the
             game on the console, as a plain stream of text.
@@ -54,6 +55,10 @@ public final class Main {
 
             machines: %s,
                       %s, or a number from 1 to 11
+
+            The acceptance command plays a script and checks the play against the
+            recording beside it: --update records the play afresh, and --resume
+            hands the game over at the console where the script ends.
             """;
 
     private Main() {}
@@ -86,12 +91,13 @@ public final class Main {
      *     error, and 3 for a game that reaches something not implemented yet
      */
     static int run(String[] args, Reader in, boolean echoInput, PrintStream out, PrintStream err) {
+        if (args.length > 0 && args[0].equals("--accept")) {
+            return accept(args, in, echoInput, out, err);
+        }
+
         Options options = Options.parse(args);
         if (options == null) {
-            var names = InterpreterNumber.shortNames();
-            err.print(USAGE.formatted(String.join(", ", names.subList(0, 6)),
-                    String.join(", ", names.subList(6, names.size()))));
-            return 2;
+            return usage(err);
         }
 
         if (options.commands != null && !Files.isRegularFile(Path.of(options.commands))) {
@@ -124,6 +130,46 @@ public final class Main {
             return 1;
         }
         return 0;
+    }
+
+    private static int usage(PrintStream err) {
+        var names = InterpreterNumber.shortNames();
+        err.print(USAGE.formatted(String.join(", ", names.subList(0, 6)),
+                String.join(", ", names.subList(6, names.size()))));
+        return 2;
+    }
+
+    private static int accept(String[] args, Reader in, boolean echoInput, PrintStream out, PrintStream err) {
+        Acceptance.Mode mode;
+        if (args.length == 2) {
+            mode = Acceptance.Mode.CHECK;
+        } else if (args.length == 3 && args[2].equals("--update")) {
+            mode = Acceptance.Mode.UPDATE;
+        } else if (args.length == 3 && args[2].equals("--resume")) {
+            mode = Acceptance.Mode.RESUME;
+        } else {
+            return usage(err);
+        }
+
+        // A resumed game goes on at the console, which reads the story's extra
+        // characters once the script has named the story.
+        var console = in instanceof BufferedReader buffered ? buffered : new BufferedReader(in);
+        Writer screen = new OutputStreamWriter(out, StandardCharsets.UTF_8);
+        try {
+            return Acceptance.run(Path.of(args[1]), mode, script -> {
+                try {
+                    var story = Story.load(script.gamePath());
+                    return new ConsoleInput(console, echoInput ? screen : null, story.header().version(),
+                            UnicodeTranslationTable.forStory(story.header(), story.memory()));
+                } catch (IOException | StoryFormatException e) {
+                    // The run itself will say what's wrong with the story.
+                    return new ConsoleInput(console, echoInput ? screen : null, 5, UnicodeTranslationTable.DEFAULT);
+                }
+            }, screen, out, err);
+        } catch (IOException e) {
+            err.println(PROGRAM + ": " + e.getMessage());
+            return 1;
+        }
     }
 
     private static int play(Story story, Options options, Reader in, boolean echoInput, PrintStream out,
