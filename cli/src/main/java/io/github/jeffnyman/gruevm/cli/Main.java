@@ -3,6 +3,8 @@ package io.github.jeffnyman.gruevm.cli;
 import io.github.jeffnyman.gruevm.zmachine.Story;
 import io.github.jeffnyman.gruevm.zmachine.StoryFormatException;
 import io.github.jeffnyman.gruevm.zmachine.StoryHeader;
+import io.github.jeffnyman.gruevm.zmachine.instructions.InstructionDecoder;
+import io.github.jeffnyman.gruevm.zmachine.instructions.RoutineHeader;
 import io.github.jeffnyman.gruevm.zmachine.lexing.DictionaryTable;
 import io.github.jeffnyman.gruevm.zmachine.objects.ObjectTable;
 import io.github.jeffnyman.gruevm.zmachine.text.ZTextDecoder;
@@ -92,5 +94,15 @@ public final class Main {
             separators.append((char) (separator & 0xFF));
         }
         out.println("  %d dictionary words, separators %s".formatted(dictionary.count(), separators));
+
+        // [zm 5.4] and [zm 5.5] The first instruction the machine would
+        // execute: inside the main routine in Version 6, and at the initial
+        // program counter everywhere else.
+        int start = header.version() == 6
+                ? RoutineHeader.read(story.memory(), 6, header.unpackRoutineAddress(header.initialProgramCounter()))
+                        .codeAddress()
+                : header.initialProgramCounter();
+        var first = new InstructionDecoder(story.memory(), header, text).decode(start);
+        out.println("  first instruction at %04X: %s".formatted(start, first));
     }
 }
