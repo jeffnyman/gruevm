@@ -3,6 +3,8 @@ package io.github.jeffnyman.gruevm.cli;
 import io.github.jeffnyman.gruevm.zmachine.Story;
 import io.github.jeffnyman.gruevm.zmachine.StoryFormatException;
 import io.github.jeffnyman.gruevm.zmachine.StoryHeader;
+import io.github.jeffnyman.gruevm.zmachine.objects.ObjectTable;
+import io.github.jeffnyman.gruevm.zmachine.text.ZTextDecoder;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Path;
@@ -42,7 +44,14 @@ public final class Main {
             return 1;
         }
 
-        describe(path, story, out);
+        try {
+            describe(path, story, out);
+        } catch (StoryFormatException e) {
+            // The header was sound but something it points at isn't. What was
+            // described before the problem stands.
+            err.println(PROGRAM + ": " + e.getMessage());
+            return 1;
+        }
         return 0;
     }
 
@@ -66,6 +75,12 @@ public final class Main {
                     header.fileLength(), header.checksum(), verdict));
         } else {
             out.println("  no length or checksum recorded");
+        }
+
+        var text = new ZTextDecoder(story.memory(), header);
+        var objects = new ObjectTable(story.memory(), header, text);
+        if (objects.count() > 0) {
+            out.println("  %d objects, the first named \"%s\"".formatted(objects.count(), objects.shortName(1)));
         }
     }
 }
