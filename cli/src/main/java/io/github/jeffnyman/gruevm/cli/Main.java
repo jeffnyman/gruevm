@@ -1,13 +1,71 @@
 package io.github.jeffnyman.gruevm.cli;
 
-import io.github.jeffnyman.gruevm.core.GrueVm;
+import io.github.jeffnyman.gruevm.zmachine.Story;
+import io.github.jeffnyman.gruevm.zmachine.StoryFormatException;
+import io.github.jeffnyman.gruevm.zmachine.StoryHeader;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.file.Path;
 
-/** The console program. */
+/** The console program. Given a story file, it says what the file is. */
 public final class Main {
+    private static final String PROGRAM = "gruevm";
+
     private Main() {}
 
-    /** Runs the console program. */
+    /** Runs the console program and exits with its status. */
     public static void main(String[] args) {
-        System.out.println(GrueVm.NAME);
+        System.exit(run(args, System.out, System.err));
+    }
+
+    /**
+     * Runs the console program, writing to {@code out} and {@code err}.
+     *
+     * @return the exit status: 0 for success, 1 for a file that can't be read
+     *     or isn't a story, 2 for a usage error
+     */
+    static int run(String[] args, PrintStream out, PrintStream err) {
+        if (args.length != 1) {
+            err.println("usage: " + PROGRAM + " <story-file>");
+            return 2;
+        }
+
+        Path path = Path.of(args[0]);
+        Story story;
+        try {
+            story = Story.load(path);
+        } catch (IOException e) {
+            err.println(PROGRAM + ": cannot read " + path + ": " + e.getMessage());
+            return 1;
+        } catch (StoryFormatException e) {
+            err.println(PROGRAM + ": " + e.getMessage());
+            return 1;
+        }
+
+        describe(path, story, out);
+        return 0;
+    }
+
+    private static void describe(Path path, Story story, PrintStream out) {
+        StoryHeader header = story.header();
+
+        out.println(path.getFileName() + ": ZMachine");
+        out.println("  version %d, release %d, serial %s".formatted(
+                header.version(), header.release(), header.serialCode()));
+
+        if (!header.informVersion().replace("\0", "").isEmpty()) {
+            out.println("  compiled by Inform " + header.informVersion());
+        }
+
+        out.println("  dynamic memory to %04X, high memory from %04X, %d bytes on disk".formatted(
+                header.staticMemoryBase(), header.highMemoryBase(), story.memory().length()));
+
+        if (header.hasFileLength()) {
+            String verdict = header.verifyChecksum() ? "matches" : "does not match";
+            out.println("  declared length %d, checksum %04X %s".formatted(
+                    header.fileLength(), header.checksum(), verdict));
+        } else {
+            out.println("  no length or checksum recorded");
+        }
     }
 }
