@@ -369,11 +369,15 @@ class InterpreterTest {
 
         @Test
         void stopsAtAnOpcodeNotImplementedYet() {
-            var machine = Machine.of(3, 0xF5, 0x7F, 0x01); // sound_effect #01
+            // [zm 5.4] A Version 6 game starts in its main routine, here the one
+            // at $500 with no locals, whose first instruction is mouse_window
+            // #01, which belongs to the Version 6 screen.
+            var machine = Machine.of(TestStory.story(6).word(0x06, 0x140)
+                    .set(0x500, 0).set(0x501, 0xBE).set(0x502, 0x17).set(0x503, 0x7F).set(0x504, 0x01));
 
             var thrown = assertThrows(UnsupportedOperationException.class, machine::run);
 
-            assertEquals("At 0500, sound_effect #01: sound_effect is not implemented yet", thrown.getMessage());
+            assertEquals("At 0501, mouse_window #01: mouse_window is not implemented yet", thrown.getMessage());
         }
 
         @Test

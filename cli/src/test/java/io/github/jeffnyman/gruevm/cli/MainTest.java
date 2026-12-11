@@ -259,10 +259,14 @@ class MainTest {
 
     @Test
     void stopsAtWhatIsNotImplementedYet() throws IOException {
-        Path file = story("sound.z5", story(5).set(START, 0xF5).set(START + 1, 0x7F).set(START + 2, 0x01).build());
+        // [zm 5.4] The main routine at $380, with no locals, whose first
+        // instruction is mouse_window #01, which belongs to the Version 6
+        // screen.
+        Path file = story("mouse.z6", story(6).word(0x06, START / 4).set(START, 0).set(START + 1, 0xBE)
+                .set(START + 2, 0x17).set(START + 3, 0x7F).set(START + 4, 0x01).build());
 
         assertEquals(3, play("", true, file.toString(), "--run"));
-        assertEquals("\ngruevm: stopped after 0 instructions: At 0380, sound_effect #01: sound_effect is not "
+        assertEquals("\ngruevm: stopped after 0 instructions: At 0381, mouse_window #01: mouse_window is not "
                 + "implemented yet\n", err());
     }
 

@@ -1,5 +1,7 @@
 package io.github.jeffnyman.gruevm.zmachine.execution;
 
+import io.github.jeffnyman.gruevm.core.blorb.BlorbFile;
+import io.github.jeffnyman.gruevm.core.blorb.GameIdentifier;
 import io.github.jeffnyman.gruevm.core.random.ZMachineRandom;
 import io.github.jeffnyman.gruevm.zmachine.InterpreterNumber;
 import io.github.jeffnyman.gruevm.zmachine.StoryHeader;
@@ -27,6 +29,8 @@ import io.github.jeffnyman.gruevm.zmachine.saves.SavedGameException;
 import io.github.jeffnyman.gruevm.zmachine.saves.SavedState;
 import io.github.jeffnyman.gruevm.zmachine.saves.UndoHistory;
 import io.github.jeffnyman.gruevm.zmachine.screen.Screen;
+import io.github.jeffnyman.gruevm.zmachine.sound.Sound;
+import io.github.jeffnyman.gruevm.zmachine.sound.SoundModel;
 import io.github.jeffnyman.gruevm.zmachine.screen.ScreenCapability;
 import io.github.jeffnyman.gruevm.zmachine.screen.ScreenColor;
 import io.github.jeffnyman.gruevm.zmachine.screen.ScreenModel;
@@ -54,7 +58,7 @@ import java.util.Set;
  *
  * <p>Each step decodes the instruction at the program counter, moves the
  * program counter past it, evaluates the operands, and carries the opcode out.
- * Sound and the Version 6 screen aren't here yet:
+ * The Version 6 screen isn't here yet:
  * an opcode that needs one of them stops the run with an
  * {@link UnsupportedOperationException} that names it, rather than guessing.
  */
@@ -94,6 +98,7 @@ public final class Interpreter {
     private final ZMachineRandom random;
     private final Input input;
     private final FileChooser files;
+    private final SoundModel sound;
     private final ZTextDecoder text;
     private final ZTextEncoder encoder;
     private final UnicodeTranslationTable extraCharacters;
@@ -143,6 +148,16 @@ public final class Interpreter {
      */
     public Interpreter(ZMemory memory, Screen screen, Input input, ZMachineRandom random, FileChooser files,
             InterpreterNumber interpreterNumber, boolean tandy) {
+        this(memory, screen, input, random, files, Sound.NONE, interpreterNumber, tandy);
+    }
+
+    /**
+     * An interpreter for the story in {@code memory}, making sound through
+     * {@code sound}; the other parameters are as for the constructor without
+     * it.
+     */
+    public Interpreter(ZMemory memory, Screen screen, Input input, ZMachineRandom random, FileChooser files,
+            Sound sound, InterpreterNumber interpreterNumber, boolean tandy) {
         this.memory = Objects.requireNonNull(memory, "memory");
         this.input = Objects.requireNonNull(input, "input");
         this.random = Objects.requireNonNull(random, "random");
@@ -150,6 +165,7 @@ public final class Interpreter {
         this.interpreterNumber = interpreterNumber;
         this.tandy = tandy;
         header = new StoryHeader(memory);
+        this.sound = new SoundModel(Objects.requireNonNull(sound, "sound"), header.version());
         display = new ScreenModel(screen, header, memory);
         text = new ZTextDecoder(memory, header);
         encoder = ZTextEncoder.forStory(header, memory);
@@ -218,6 +234,31 @@ public final class Interpreter {
         return decoder;
     }
 
+    /** [zm 9] The sound model. */
+    public SoundModel sound() {
+        return sound;
+    }
+
+    /**
+     * [zm 9.1] Takes sounds from a resource file.
+     *
+     * @throws IllegalArgumentException if [blorb 6] the file names another
+     *     game
+     */
+    public void useResources(BlorbFile blorb) {
+        Objects.requireNonNull(blorb, "blorb");
+        GameIdentifier id = blorb.gameIdentifier().orElse(null);
+        if (id != null && (id.release() != header.release() || !id.serial().equals(header.serialCode())
+                || id.checksum() != header.checksum())) {
+            throw new IllegalArgumentException(
+                    "The resource file belongs to release %d serial %s, not to release %d serial %s."
+                            .formatted(id.release(), id.serial(), header.release(), header.serialCode()));
+        }
+
+        sound.loadResources(blorb);
+        describeInterpreterInHeader();
+    }
+
     /** [zm op:save_undo] The states the game has asked to be able to go back to. */
     public UndoHistory undo() {
         return undo;
@@ -259,6 +300,14 @@ public final class Interpreter {
     public Instruction step() {
         if (quit) {
             throw new IllegalStateException("The game has quit.");
+        }
+
+        // [zm 9.4.4] A sound that ended by itself has a routine to call, which
+        // happens between instructions, as an interrupt routine.
+        if (sound.hasPendingEvents()) {
+            for (int routine : sound.update()) {
+                callInterrupt(routine);
+            }
         }
 
         Instruction instruction = decoder.decode(state.programCounter());
@@ -604,6 +653,7 @@ public final class Interpreter {
                 // and written first, and the screen gets its last look.
                 streams.flush();
                 display.finish();
+                sound.stopAll();
                 quit = true;
             }
             case RESTART -> {
@@ -615,6 +665,7 @@ public final class Interpreter {
                 state.restart();
                 display.reset();
                 streams.reset();
+                sound.stopAll();
                 lastClick = null;
                 describeInterpreterInHeader();
             }
@@ -701,7 +752,9 @@ public final class Interpreter {
             case SAVE_UNDO -> saveUndo(instruction);
             case RESTORE_UNDO -> restoreUndo(instruction);
 
-            // Sound and the Version 6 screen.
+            case SOUND_EFFECT -> soundEffect(instruction, a);
+
+            // The Version 6 screen.
             default -> throw notImplemented(instruction);
         }
     }
@@ -762,6 +815,7 @@ public final class Interpreter {
         // input is accepted.
         showStatusLine(instruction);
         display.prepareForInput(inputStream() == 1);
+        sound.inputHappened();
 
         var request = new LineInputRequest(maxLength, initial, TerminatingCharacters.read(memory, header),
                 timer(a.length > 2 ? a[2] : 0, a.length > 3 ? a[3] : 0));
@@ -827,6 +881,7 @@ public final class Interpreter {
 
         InputTimer timer = timer(a.length > 1 ? a[1] : 0, a.length > 2 ? a[2] : 0);
         display.prepareForInput(inputStream() == 1);
+        sound.inputHappened();
         store(instruction, readKey(timer, instruction.address()));
     }
 
@@ -1123,7 +1178,7 @@ public final class Interpreter {
             if (version == 6) {
                 // [zm 9.1.1] In Version 6, bit 5 says whether sound effects can
                 // be played, and [zm 8.8.6] bit 1 whether pictures can be shown.
-                flags = set(flags, SOUND_EFFECTS_AVAILABLE, false);
+                flags = set(flags, SOUND_EFFECTS_AVAILABLE, sound.canPlaySounds());
                 flags = set(flags, PICTURES_AVAILABLE, false);
             }
             flags = set(flags, TIMED_INPUT_AVAILABLE, input.supportsTimedInput());
@@ -1159,10 +1214,13 @@ public final class Interpreter {
         // [zm 11.1.2] The interpreter clears the Flags 2 bits for what it can't
         // give: [zm 8.1.5.1] pictures and the character graphics font in
         // Version 5 (bit 3), [zm 10.3.1.1] the mouse (bit 5), [zm 9.1.2] sound
-        // effects (bit 7), and [zm 10.4.1.1] menus (bit 8). Bit 3 means
+        // effects beyond a bleep (bit 7), and [zm 10.4.1.1] menus (bit 8). Bit 3 means
         // [zm 8.8.6] pictures in Version 6. [zm 6.1.4] Undo is provided, so
         // bit 4 stays as the game set it.
-        int flags2 = header.flags2() & ~WANTS_MENUS & ~WANTS_SOUND_EFFECTS;
+        int flags2 = header.flags2() & ~WANTS_MENUS;
+        if (!sound.canPlaySounds()) {
+            flags2 &= ~WANTS_SOUND_EFFECTS;
+        }
         if (!input.supportsMouse()) {
             flags2 &= ~WANTS_MOUSE;
         }
@@ -1184,6 +1242,108 @@ public final class Interpreter {
 
     private static int set(int flags, int bit, boolean on) {
         return on ? flags | bit : flags & ~bit;
+    }
+
+    // [zm 9.1] Why a sound is missing: a game whose sounds live in a resource
+    // file that was never found asks for every one of them and gets none,
+    // which is worth saying rather than leaving the player to wonder why the
+    // game is silent.
+    private String noSuchSound(int number) {
+        return sound.resources().isEmpty()
+                ? "there is no sound " + number + ", since no resource file was found for this game"
+                : "there is no sound " + number;
+    }
+
+    private void soundEffect(Instruction instruction, int[] a) {
+        // [zm op:sound_effect] number effect volume routine. With no operands at
+        // all the interpreter is asked to bleep as if the number were 1, and in
+        // any case not to halt.
+        int number = a.length > 0 ? a[0] : 1;
+
+        if (number == 1 || number == 2) {
+            // [zm 9.2] The bleeps, for which the other operands must be
+            // omitted; when they aren't, the bleep happens anyway.
+            if (a.length > 1) {
+                reportRuntimeError(instruction, "a bleep takes no operands beyond its number");
+            }
+            sound.bleep(number);
+            return;
+        }
+
+        int effect = a.length > 1 ? a[1] : 2;
+        int routine = a.length > 3 ? a[3] : 0;
+
+        if (routine != 0 && header.version() < 5) {
+            // [zm op:sound_effect] The routine belongs to the Version 5 form of
+            // the opcode; before that there's no fourth operand, and a game
+            // that passes one isn't asking for an end-of-sound routine it
+            // couldn't have.
+            reportRuntimeError(instruction, "an end-of-sound routine is not supported before Version 5");
+            routine = 0;
+        }
+
+        // [zm op:sound_effect] The low byte of the third operand is the volume
+        // and the high byte the number of plays, 255 meaning loudest possible
+        // and forever. [zm 9.3] Volume runs 1 to 8.
+        int volume = a.length > 2 ? a[2] & 0xFF : 255;
+        if (volume == 255) {
+            volume = 8;
+        }
+
+        int repeats = a.length > 2 ? a[2] >> 8 : 1;
+        if (repeats == 255) {
+            repeats = -1;
+        } else if (a.length > 2 && header.version() < 5 && repeats != 0) {
+            // [zm op:sound_effect] Before Version 5 the high byte must be 0;
+            // [blorb 11.4] a Version 3 game's looping is the resource file's
+            // business.
+            reportRuntimeError(instruction,
+                    "repeats are not supported before Version 5, so " + repeats + " is ignored");
+            repeats = 1;
+        } else if (repeats == 0) {
+            // [zm op:sound_effect] Zero repeats is illegal in Version 5 and
+            // taken as once, with a warning, as the standard suggests.
+            if (a.length > 2 && header.version() >= 5) {
+                reportRuntimeError(instruction, "repeats of 0 is illegal and is taken as once");
+            }
+            repeats = 1;
+        }
+
+        switch (effect) {
+            // [zm 9.4.1]
+            case 1 -> {
+                if (!sound.prepare(number)) {
+                    reportRuntimeError(instruction, noSuchSound(number));
+                }
+            }
+            // [zm 9.4.2]
+            case 2 -> {
+                if (!sound.canPlaySounds()) {
+                    reportRuntimeError(instruction, "sound effects beyond a bleep cannot be played here");
+                } else if (!sound.play(number, volume, repeats, routine)) {
+                    reportRuntimeError(instruction, noSuchSound(number));
+                }
+            }
+            // [zm op:sound_effect] Sound 0 means all of them.
+            case 3 -> {
+                if (number == 0) {
+                    sound.stopAll();
+                } else {
+                    sound.stop(number);
+                }
+            }
+            // [zm 9.4.5]
+            case 4 -> {
+                if (number == 0) {
+                    sound.finishAll();
+                } else {
+                    sound.finish(number);
+                }
+            }
+            // The Lurking Horror asks for effect 8 through a bug of its own, and
+            // the standard's remarks say so.
+            default -> reportRuntimeError(instruction, "there is no sound effect " + effect);
+        }
     }
 
     private void save(Instruction instruction, int[] a) {
