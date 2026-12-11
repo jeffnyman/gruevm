@@ -48,4 +48,25 @@ class ZsciiTest {
     void codesUndefinedForOutputPrintNothing(int zscii) {
         assertEquals(Zscii.NONE, unicode(zscii, 6));
     }
+
+    @Test
+    void lowersCapitalsAndExtraCharactersWithALowerCase() {
+        assertEquals('a', Zscii.toLower('A', UnicodeTranslationTable.DEFAULT));
+        assertEquals('1', Zscii.toLower('1', UnicodeTranslationTable.DEFAULT));
+        // [zm 3.8.5.3] 158 is A-umlaut and 155 a-umlaut in the default table.
+        assertEquals(155, Zscii.toLower(158, UnicodeTranslationTable.DEFAULT));
+        assertEquals(155, Zscii.toLower(155, UnicodeTranslationTable.DEFAULT));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {129, 132, 133, 144, 145, 154, 252, 253, 254})
+    void knowsTheFunctionKeys(int zscii) {
+        assertEquals(true, Zscii.isFunctionKey(zscii));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {13, 27, 128, 155, 251, 255})
+    void knowsWhatIsNotAFunctionKey(int zscii) {
+        assertEquals(false, Zscii.isFunctionKey(zscii));
+    }
 }

@@ -35,6 +35,27 @@ public final class Zscii {
     /** [zm 3.8.3] The last of the codes that agree with ASCII. */
     public static final int TILDE = 126;
 
+    /** [zm 3.8.2.7] Input only: the first of the cursor keys. */
+    public static final int CURSOR_UP = 129;
+
+    /** [zm 3.8.2.7] Input only: the last of the keypad keys. */
+    public static final int KEYPAD_9 = 154;
+
+    /** [zm 3.8.2.7] Input only: a menu click, Version 6 only. */
+    public static final int MENU_CLICK = 252;
+
+    /** [zm 3.8.2.7] Input only: a double click. */
+    public static final int DOUBLE_CLICK = 253;
+
+    /** [zm 3.8.2.7] Input only: a single click. */
+    public static final int SINGLE_CLICK = 254;
+
+    /**
+     * [zm 10.5.2.1] Not a key but an entry in the terminating characters
+     * table, meaning any function key.
+     */
+    public static final int ANY_FUNCTION_KEY = 255;
+
     /** The value {@link #toUnicode} gives for a code that prints nothing. */
     public static final int NONE = -1;
 
@@ -88,6 +109,42 @@ public final class Zscii {
         // the clicks at 252 to 254, [zm 3.8.7] 255, and [zm 3.8.1] everything
         // from 256 up.
         return NONE;
+    }
+
+    /**
+     * [zm 3.8.2.7] Whether a code is a function key: the cursor keys, the
+     * function keys F1 to F12, the keypad, and the clicks.
+     */
+    public static boolean isFunctionKey(int zscii) {
+        return (zscii >= CURSOR_UP && zscii <= KEYPAD_9) || (zscii >= MENU_CLICK && zscii <= SINGLE_CLICK);
+    }
+
+    /** Whether a code is one of the three clicks. */
+    public static boolean isClick(int zscii) {
+        return zscii >= MENU_CLICK && zscii <= SINGLE_CLICK;
+    }
+
+    /**
+     * [zm op:read] A code lowered as the read opcode lowers what it stores: the
+     * capital letters, and an extra character whose lower case the story's
+     * table also has.
+     */
+    public static int toLower(int zscii, UnicodeTranslationTable extraCharacters) {
+        Objects.requireNonNull(extraCharacters, "extraCharacters");
+        if (zscii >= 'A' && zscii <= 'Z') {
+            return zscii + ('a' - 'A');
+        }
+        int unicode = extraCharacters.unicodeFor(zscii);
+        if (unicode != NONE) {
+            char lowered = Character.toLowerCase((char) unicode);
+            if (lowered != unicode) {
+                int lowerZscii = extraCharacters.zsciiFor(lowered);
+                if (lowerZscii != NONE) {
+                    return lowerZscii;
+                }
+            }
+        }
+        return zscii;
     }
 
     /**

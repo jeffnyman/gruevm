@@ -3,6 +3,8 @@ package io.github.jeffnyman.gruevm.zmachine.streams;
 import io.github.jeffnyman.gruevm.zmachine.StoryHeader;
 import io.github.jeffnyman.gruevm.zmachine.execution.GameState;
 import io.github.jeffnyman.gruevm.zmachine.execution.Output;
+import io.github.jeffnyman.gruevm.zmachine.input.CommandFile;
+import io.github.jeffnyman.gruevm.zmachine.input.MouseClick;
 import io.github.jeffnyman.gruevm.zmachine.screen.ScreenModel;
 import io.github.jeffnyman.gruevm.zmachine.text.UnicodeTranslationTable;
 import io.github.jeffnyman.gruevm.zmachine.text.Zscii;
@@ -11,6 +13,7 @@ import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -174,6 +177,39 @@ public final class OutputStreams implements Output {
         }
         if (transcript != null && transcriptSelected && screen.echoesToTranscript()) {
             write(transcript, String.valueOf(screen.canPrint(character) ? character : '?'));
+        }
+    }
+
+    /**
+     * [zm 7.1.1.1] The player's command goes to the transcript, which has no
+     * other way of seeing it, since the keyboard echoes to the screen alone.
+     * Version 6 is left out until its screen model, which handles its own
+     * input, is here.
+     */
+    public void echoInput(List<Integer> text, int terminator) {
+        Objects.requireNonNull(text, "text");
+        if (transcript == null || !transcriptSelected || header.version() == 6) {
+            return;
+        }
+        for (int code : text) {
+            writeToTranscript(code);
+        }
+        if (terminator == Zscii.NEWLINE) {
+            write(transcript, String.valueOf(LINE_FEED));
+        }
+    }
+
+    /** [zm 7.1.2.3] Writes a finished command to stream 4, in the format {@link CommandFile} reads back. */
+    public void recordCommand(List<Integer> text, int terminator, MouseClick click) {
+        if (record != null) {
+            write(record, CommandFile.format(text, terminator, click) + LINE_FEED);
+        }
+    }
+
+    /** [zm 7.1.2.3] Writes a keypress read by read_char to stream 4. */
+    public void recordKey(int key, MouseClick click) {
+        if (record != null) {
+            write(record, CommandFile.formatKey(key, click) + LINE_FEED);
         }
     }
 
