@@ -42,6 +42,10 @@ public enum ScreenColor {
     public static final int TRUE_DEFAULT = -1;
     /** [zm 8.3.7] The true color that means the current color. */
     public static final int TRUE_CURRENT = -2;
+    /** [zm 8.3.7] The true color that means the color under the cursor, in Version 6. */
+    public static final int TRUE_UNDER_CURSOR = -3;
+    /** [zm 8.3.7] The true color that means transparent, in Version 6. */
+    public static final int TRUE_TRANSPARENT = -4;
 
     // [zm 8.3.1] The recommended equivalences, in color number order from
     // black (2) to dark gray (12).

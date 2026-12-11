@@ -6,7 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import io.github.jeffnyman.gruevm.zmachine.StoryBuilder;
 import io.github.jeffnyman.gruevm.zmachine.StoryHeader;
 import io.github.jeffnyman.gruevm.zmachine.ZMemory;
+import io.github.jeffnyman.gruevm.zmachine.input.LineInput;
+import io.github.jeffnyman.gruevm.zmachine.text.Zscii;
 import java.io.StringWriter;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class TextWriterScreenTest {
@@ -67,7 +70,7 @@ class TextWriterScreenTest {
         var model = model(true);
         statusThenPrompt(model);
         model.prepareForInput(false);
-        model.inputEnded(true);
+        model.inputEnded(new LineInput(List.of(), Zscii.NEWLINE));
         print(model, "\n>");
 
         model.prepareForInput(false);

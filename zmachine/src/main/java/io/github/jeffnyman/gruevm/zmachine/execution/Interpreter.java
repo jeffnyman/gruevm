@@ -821,7 +821,7 @@ public final class Interpreter {
                 timer(a.length > 2 ? a[2] : 0, a.length > 3 ? a[3] : 0));
         boolean[] replayed = new boolean[1];
         LineInput line = readLine(request, replayed);
-        display.inputEnded(!replayed[0] && line.terminator() == Zscii.NEWLINE);
+        display.inputEnded(replayed[0] ? null : line);
 
         // [zm op:read] The text is reduced to lower case, and [zm 10.7.2] only
         // characters defined for both input and output can be stored, so

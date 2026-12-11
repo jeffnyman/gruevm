@@ -78,6 +78,19 @@ public final class TextWriterScreen implements Screen {
         return height;
     }
 
+    /**
+     * [zm 8.8.1] A Version 6 screen is measured in units, and the unit is the
+     * interpreter's to choose. A cell here is 4 units wide and 1 unit high,
+     * which isn't a shape any pixel screen has but is the shape Infocom's games
+     * assume when they have no pictures: they measure text sideways in pixels,
+     * through output stream 3, with constants that want a screen at least 320
+     * wide, and they count downward in lines.
+     */
+    @Override
+    public int fontWidth() {
+        return 4;
+    }
+
     @Override
     public Set<ScreenCapability> capabilities() {
         return EnumSet.of(ScreenCapability.CHARACTER_GRAPHICS_FONT, ScreenCapability.FIXED_PITCH);
