@@ -3,17 +3,24 @@ package io.github.jeffnyman.gruevm.zmachine.execution;
 import io.github.jeffnyman.gruevm.core.random.ZMachineRandom;
 import io.github.jeffnyman.gruevm.zmachine.StoryBuilder;
 import io.github.jeffnyman.gruevm.zmachine.ZMemory;
+import io.github.jeffnyman.gruevm.zmachine.screen.TextWriterScreen;
+import java.io.StringWriter;
 
 /** A {@link TestStory} and the interpreter running it. */
 final class Machine {
     final ZMemory memory;
     final Interpreter interpreter;
-    final StringBuilder printed = new StringBuilder();
+    private final StringWriter screen = new StringWriter();
 
     private Machine(byte[] story) {
         memory = new ZMemory(story);
-        interpreter = new Interpreter(memory, zscii -> printed.append(zscii == 13 ? '\n' : (char) zscii),
-                new ZMachineRandom(1234));
+        interpreter = new Interpreter(memory, new TextWriterScreen(screen), new ZMachineRandom(1234));
+    }
+
+    /** Everything the game has printed to the screen. */
+    String printed() {
+        interpreter.streams().flush();
+        return screen.toString();
     }
 
     /** A machine for {@code version} with {@code code} at $500. */

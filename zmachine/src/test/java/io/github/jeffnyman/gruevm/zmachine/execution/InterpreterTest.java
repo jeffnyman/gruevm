@@ -78,7 +78,7 @@ class InterpreterTest {
             // je #05 #01 #02 #05 ?5
             var machine = Machine.of(3, then(new int[] {0xC1, 0x55, 0x05, 0x01, 0x02, 0x05, 0xC5}, NO_YES)).run();
 
-            assertEquals("y", machine.printed.toString());
+            assertEquals("y", machine.printed());
         }
 
         @Test
@@ -86,7 +86,7 @@ class InterpreterTest {
             // je #05 #01 ?5
             var machine = Machine.of(3, then(new int[] {0x01, 0x05, 0x01, 0xC5}, NO_YES)).run();
 
-            assertEquals("ny", machine.printed.toString());
+            assertEquals("ny", machine.printed());
         }
 
         @Test
@@ -94,7 +94,7 @@ class InterpreterTest {
             // jl #FFFF #01 ?5: -1 is less than 1.
             var machine = Machine.of(3, then(new int[] {0xC2, 0x1F, 0xFF, 0xFF, 0x01, 0xC5}, NO_YES)).run();
 
-            assertEquals("y", machine.printed.toString());
+            assertEquals("y", machine.printed());
         }
 
         @Test
@@ -102,7 +102,7 @@ class InterpreterTest {
             // jz #01 ?~5
             var machine = Machine.of(3, then(new int[] {0x90, 0x01, 0x45}, NO_YES)).run();
 
-            assertEquals("y", machine.printed.toString());
+            assertEquals("y", machine.printed());
         }
 
         @Test
@@ -124,7 +124,7 @@ class InterpreterTest {
             // verify ?5
             var machine = Machine.of(3, then(new int[] {0xBD, 0xC5}, NO_YES)).run();
 
-            assertEquals("y", machine.printed.toString());
+            assertEquals("y", machine.printed());
         }
     }
 
@@ -169,7 +169,7 @@ class InterpreterTest {
                     .set(0x610, 0xB0)) // rtrue
                     .run();
 
-            assertEquals("yn", machine.printed.toString());
+            assertEquals("yn", machine.printed());
         }
 
         @Test
@@ -205,7 +205,7 @@ class InterpreterTest {
                     .word(TestStory.GLOBALS, 0xFFFF)).run();
 
             assertEquals(0, machine.global(0));
-            assertEquals("ny", machine.printed.toString());
+            assertEquals("ny", machine.printed());
         }
 
         @Test
@@ -340,7 +340,7 @@ class InterpreterTest {
                     0xE6, 0x3F, 0xFF, 0xFF, // print_num #FFFF
                     QUIT).run();
 
-            assertEquals("hi\n-1", machine.printed.toString());
+            assertEquals("hi\n-1", machine.printed());
         }
 
         @Test
@@ -349,7 +349,7 @@ class InterpreterTest {
                     .set(0x600, 0).set(0x601, 0xB3).word(0x602, 0xB5C5)) // print_ret "hi"
                     .run();
 
-            assertEquals("hi\n", machine.printed.toString());
+            assertEquals("hi\n", machine.printed());
             assertEquals(1, machine.global(0));
         }
     }
