@@ -1,2 +1,8 @@
 CLAUDE.md
 AGENTS.md
+.gradle/
+.kotlin/
+build/
+.idea/
+*.iml
+out/
