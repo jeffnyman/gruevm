@@ -5,6 +5,7 @@ plugins {
 
 dependencies {
     implementation(project(":zmachine"))
+    testImplementation(testFixtures(project(":zmachine")))
 }
 
 application {
