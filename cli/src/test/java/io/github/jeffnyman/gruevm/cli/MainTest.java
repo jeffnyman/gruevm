@@ -34,6 +34,22 @@ class MainTest {
         return err.toString(StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
 
+    // The object table at 0x200, with its defaults and then the first entry.
+    private static final int OBJECTS = 0x200;
+
+    /**
+     * A story with one object and no name for it. The object's property table
+     * starts where a second entry would, which is how the count is deduced,
+     * and holds a zero-length name and no properties.
+     */
+    private static StoryBuilder story(int version) {
+        int first = OBJECTS + (version <= 3 ? 62 : 126);
+        int entrySize = version <= 3 ? 9 : 14;
+        int pointer = first + (version <= 3 ? 7 : 12);
+        return StoryBuilder.version(version).memoryMap(0x0300, 0x0300)
+                .word(0x0A, OBJECTS).word(pointer, first + entrySize);
+    }
+
     private Path story(String name, byte[] bytes) throws IOException {
         Path file = dir.resolve(name);
         Files.write(file, bytes);
@@ -42,38 +58,69 @@ class MainTest {
 
     @Test
     void describesAStory() throws IOException {
-        Path file = story("test.z3", StoryBuilder.version(3).release(88).serial("840726")
-                .memoryMap(0x0200, 0x0300).set(0x300, 0x42).build());
+        Path file = story("test.z3", story(3).release(88).serial("840726").set(0x300, 0x42).build());
 
         assertEquals(0, run(file.toString()));
         assertEquals("""
                 test.z3: ZMachine
                   version 3, release 88, serial 840726
-                  dynamic memory to 0200, high memory from 0300, 1024 bytes on disk
-                  declared length 1024, checksum 0042 matches
+                  dynamic memory to 0300, high memory from 0300, 1024 bytes on disk
+                  declared length 1024, checksum 008B matches
+                  1 objects, the first named ""
                 """, out());
         assertEquals("", err());
     }
 
     @Test
-    void saysWhenNoLengthIsRecorded() throws IOException {
-        Path file = story("old.z3", StoryBuilder.version(3).withoutLength().build());
+    void countsTheObjectsAndNamesTheFirst() throws IOException {
+        // One object, whose property table starts where a second entry would:
+        // a two-word name, "lamp", then the end of its properties.
+        int first = OBJECTS + 62;
+        int properties = first + 9;
+        Path file = story("lamp.z3", story(3)
+                .word(first + 7, properties)
+                .set(properties, 2).zText(properties + 1, 17, 6, 18, 21)
+                .build());
 
         assertEquals(0, run(file.toString()));
-        assertTrue(out().endsWith("  no length or checksum recorded\n"), out());
+        assertTrue(out().endsWith("  1 objects, the first named \"lamp\"\n"), out());
+    }
+
+    @Test
+    void reportsAnObjectTableItCannotRead() throws IOException {
+        // The header is sound, but the first object's name uses an
+        // abbreviation in a story with no abbreviations table.
+        int first = OBJECTS + 62;
+        int properties = first + 9;
+        Path file = story("broken.z3", story(3)
+                .word(first + 7, properties)
+                .set(properties, 1).zText(properties + 1, 1, 0, 0)
+                .build());
+
+        assertEquals(1, run(file.toString()));
+        assertTrue(out().contains("  declared length 1024"), out());
+        assertEquals("gruevm: The text uses an abbreviation, but the story file has no abbreviations table.\n", err());
+    }
+
+    @Test
+    void saysWhenNoLengthIsRecorded() throws IOException {
+        Path file = story("old.z3", story(3).withoutLength().build());
+
+        assertEquals(0, run(file.toString()));
+        assertTrue(out().contains("\n  no length or checksum recorded\n"), out());
     }
 
     @Test
     void saysWhenTheChecksumDoesNotMatch() throws IOException {
-        Path file = story("bad.z5", StoryBuilder.version(5).set(0x300, 1).checksum(0x1234).build());
+        Path file = story("bad.z5", story(5).set(0x300, 1).checksum(0x1234).build());
 
         assertEquals(0, run(file.toString()));
-        assertTrue(out().endsWith("  declared length 1024, checksum 1234 does not match\n"), out());
+        assertTrue(out().contains("\n  declared length 1024, checksum 1234 does not match\n"), out());
     }
 
     @Test
     void namesTheCompilerForAnInformStory() throws IOException {
-        Path file = story("inform.z5", StoryBuilder.version(5)
+        Path file = story("inform.z5", story(5)
                 .set(0x3C, '6').set(0x3D, '.').set(0x3E, '3').set(0x3F, '1').build());
 
         assertEquals(0, run(file.toString()));
