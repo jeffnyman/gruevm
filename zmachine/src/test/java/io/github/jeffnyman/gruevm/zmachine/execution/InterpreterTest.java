@@ -369,11 +369,11 @@ class InterpreterTest {
 
         @Test
         void stopsAtAnOpcodeNotImplementedYet() {
-            var machine = Machine.of(3, 0xE4, 0x5F, 0x01, 0x02); // sread #01 #02
+            var machine = Machine.of(3, 0xF5, 0x7F, 0x01); // sound_effect #01
 
             var thrown = assertThrows(UnsupportedOperationException.class, machine::run);
 
-            assertEquals("At 0500, sread #01 #02: sread is not implemented yet", thrown.getMessage());
+            assertEquals("At 0500, sound_effect #01: sound_effect is not implemented yet", thrown.getMessage());
         }
 
         @Test

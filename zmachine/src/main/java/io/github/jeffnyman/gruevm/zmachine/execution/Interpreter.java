@@ -9,6 +9,13 @@ import io.github.jeffnyman.gruevm.zmachine.instructions.Instruction;
 import io.github.jeffnyman.gruevm.zmachine.instructions.InstructionDecoder;
 import io.github.jeffnyman.gruevm.zmachine.instructions.Operand;
 import io.github.jeffnyman.gruevm.zmachine.instructions.OperandType;
+import io.github.jeffnyman.gruevm.zmachine.input.CommandFile;
+import io.github.jeffnyman.gruevm.zmachine.input.Input;
+import io.github.jeffnyman.gruevm.zmachine.input.InputTimer;
+import io.github.jeffnyman.gruevm.zmachine.input.LineInput;
+import io.github.jeffnyman.gruevm.zmachine.input.LineInputRequest;
+import io.github.jeffnyman.gruevm.zmachine.input.MouseClick;
+import io.github.jeffnyman.gruevm.zmachine.input.TerminatingCharacters;
 import io.github.jeffnyman.gruevm.zmachine.lexing.DictionaryTable;
 import io.github.jeffnyman.gruevm.zmachine.lexing.Lexer;
 import io.github.jeffnyman.gruevm.zmachine.lexing.Token;
@@ -24,6 +31,8 @@ import io.github.jeffnyman.gruevm.zmachine.text.ZTextDecoder;
 import io.github.jeffnyman.gruevm.zmachine.text.UnicodeTranslationTable;
 import io.github.jeffnyman.gruevm.zmachine.text.ZTextEncoder;
 import io.github.jeffnyman.gruevm.zmachine.text.Zscii;
+import java.io.ByteArrayOutputStream;
+import java.io.Reader;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -37,7 +46,7 @@ import java.util.Set;
  *
  * <p>Each step decodes the instruction at the program counter, moves the
  * program counter past it, evaluates the operands, and carries the opcode out.
- * The keyboard, sound, saved games, and the Version 6 screen aren't here yet:
+ * Sound, saved games, and the Version 6 screen aren't here yet:
  * an opcode that needs one of them stops the run with an
  * {@link UnsupportedOperationException} that names it, rather than guessing.
  */
@@ -75,6 +84,8 @@ public final class Interpreter {
     private final InterpreterNumber interpreterNumber;
     private final boolean tandy;
     private final ZMachineRandom random;
+    private final Input input;
+    private final FileChooser files;
     private final ZTextDecoder text;
     private final ZTextEncoder encoder;
     private final UnicodeTranslationTable extraCharacters;
@@ -86,32 +97,43 @@ public final class Interpreter {
     private final Set<String> reportedKinds = new HashSet<>();
     private ErrorLevel errorLevel = ErrorLevel.REPORT_ONCE;
     private boolean quit;
+    private CommandFile commandFile;
+
+    // The read_char whose timer last ended a replayed read, by address, or -1:
+    // the game looping straight back to it gets the file's key without another
+    // interval, the burned one having been the typing time.
+    private int replayNimbleAt = -1;
+    private MouseClick lastClick;
     private long instructionsExecuted;
 
     /**
      * An interpreter for the story in {@code memory}, showing it on
-     * {@code screen} and drawing random numbers from {@code random}, with no
-     * files, as the IBM PC.
+     * {@code screen}, reading from {@code input}, and drawing random numbers
+     * from {@code random}, with no files, as the IBM PC.
      */
-    public Interpreter(ZMemory memory, Screen screen, ZMachineRandom random) {
-        this(memory, screen, random, FileChooser.NONE, null, false);
+    public Interpreter(ZMemory memory, Screen screen, Input input, ZMachineRandom random) {
+        this(memory, screen, input, random, FileChooser.NONE, null, false);
     }
 
     /**
      * An interpreter for the story in {@code memory}.
      *
      * @param screen where the game is shown
+     * @param input where the player's keypresses come from
      * @param random where random numbers come from
-     * @param files where transcripts and records of commands go
+     * @param files where transcripts, records of commands, and files of
+     *     commands to play are found
      * @param interpreterNumber [zm 11.1.3] the machine the game is told it's
      *     running on, or null for the usual one
      * @param tandy [zm 11.1] whether to set the Tandy bit, which a few early
      *     games read to change their banner or tone down their prose
      */
-    public Interpreter(ZMemory memory, Screen screen, ZMachineRandom random, FileChooser files,
+    public Interpreter(ZMemory memory, Screen screen, Input input, ZMachineRandom random, FileChooser files,
             InterpreterNumber interpreterNumber, boolean tandy) {
         this.memory = Objects.requireNonNull(memory, "memory");
+        this.input = Objects.requireNonNull(input, "input");
         this.random = Objects.requireNonNull(random, "random");
+        this.files = Objects.requireNonNull(files, "files");
         this.interpreterNumber = interpreterNumber;
         this.tandy = tandy;
         header = new StoryHeader(memory);
@@ -123,7 +145,7 @@ public final class Interpreter {
         dictionary = DictionaryTable.standard(memory, header, text, encoder);
         decoder = new InstructionDecoder(memory, header, text);
         state = new GameState(memory, header);
-        streams = new OutputStreams(display, state, header, extraCharacters, Objects.requireNonNull(files, "files"));
+        streams = new OutputStreams(display, state, header, extraCharacters, files);
         output = streams;
         describeInterpreterInHeader();
     }
@@ -131,6 +153,23 @@ public final class Interpreter {
     /** The story's header. */
     public StoryHeader header() {
         return header;
+    }
+
+    /** [zm 10.2] Which input stream is current: 0 for the keyboard or 1 for a file of commands. */
+    public int inputStream() {
+        return commandFile == null ? 0 : 1;
+    }
+
+    /**
+     * [zm 10.2.2] Plays commands from {@code commands} for as long as they
+     * last, as if the game had selected input stream 1, which lets a whole
+     * game be run from a script. The format is the one {@link CommandFile}
+     * describes.
+     */
+    public void playCommands(Reader commands) {
+        Objects.requireNonNull(commands, "commands");
+        closeCommandFile();
+        commandFile = new CommandFile(commands, extraCharacters);
     }
 
     /** The screen as the game sees it. */
@@ -558,6 +597,7 @@ public final class Interpreter {
                 state.restart();
                 display.reset();
                 streams.reset();
+                lastClick = null;
                 describeInterpreterInHeader();
             }
             // [zm op:nop] Never used by any Infocom game, apparently.
@@ -565,11 +605,12 @@ public final class Interpreter {
             // [zm op:show_status] Redraws the Version 3 status line, and is to
             // be treated as a nop where it appears by accident in later
             // versions.
-            case SHOW_STATUS -> {
-                if (header.version() == 3) {
-                    showStatusLine(instruction);
-                }
-            }
+            case SHOW_STATUS -> showStatusLine(instruction);
+
+            // Input.
+            case SREAD, AREAD -> read(instruction, a);
+            case READ_CHAR -> readChar(instruction, a);
+            case INPUT_STREAM -> selectInputStream(instruction, a[0]);
 
             // The screen. [zm 8.7] Versions 1 to 5, 7, and 8.
             case SPLIT_WINDOW -> display.splitWindow(a[0]);
@@ -636,7 +677,7 @@ public final class Interpreter {
             // [zm 14.2.1] Extended opcodes from 30 up are ignored.
             case UNKNOWN -> { }
 
-            // The keyboard, sound, saved games, and the Version 6 screen.
+            // Sound, saved games, and the Version 6 screen.
             default -> throw notImplemented(instruction);
         }
     }
@@ -655,7 +696,300 @@ public final class Interpreter {
         };
     }
 
+    private void read(Instruction instruction, int[] a) {
+        // Etude, Andrew Plotkin's interpreter test, calls aread with the text
+        // buffer alone, which the operand table allows, and a parse buffer
+        // that was never given is the same as one given as 0.
+        int textBuffer = a[0];
+        int parse = a.length > 1 ? a[1] : 0;
+        boolean early = header.version() <= 4;
+
+        // [zm op:read] Byte 0 of the text buffer holds the most letters that
+        // may be typed, plus one for the zero terminator in Versions 1 to 4.
+        // The standard asks for a halt with a message when either buffer is
+        // too small to be real, since that usually means an array before it
+        // was overrun.
+        int maxLength = early ? memory.readByte(textBuffer) - 1 : memory.readByte(textBuffer);
+        if (maxLength < 1) {
+            throw fail(instruction, ("The text buffer at %04X cannot hold a single character, which usually "
+                    + "means an array before it was overrun.").formatted(textBuffer));
+        }
+
+        // [zm op:read] In Versions 5 and later a parse buffer of 0 means no
+        // lexical analysis at all.
+        boolean lexing = early || parse != 0;
+        if (lexing && memory.readByte(parse) < 1) {
+            throw fail(instruction, ("The parse buffer at %04X cannot hold a single word, which usually "
+                    + "means an array before it was overrun.").formatted(parse));
+        }
+
+        // [zm op:read] In Versions 5 and later, a positive byte 1 is a count of
+        // characters left over from an interrupted read, which the new input
+        // continues from. The game redisplays them itself.
+        var initial = new ArrayList<Integer>();
+        if (!early) {
+            int leftover = Math.min(memory.readByte(textBuffer + 1), maxLength);
+            for (int i = 0; i < leftover; i++) {
+                initial.add(memory.readByte(textBuffer + 2 + i));
+            }
+        }
+
+        // [zm 10.5.1] In Versions 1 to 3 the status line is redisplayed before
+        // input is accepted.
+        showStatusLine(instruction);
+        display.prepareForInput(inputStream() == 1);
+
+        var request = new LineInputRequest(maxLength, initial, TerminatingCharacters.read(memory, header),
+                timer(a.length > 2 ? a[2] : 0, a.length > 3 ? a[3] : 0));
+        boolean[] replayed = new boolean[1];
+        LineInput line = readLine(request, replayed);
+        display.inputEnded(!replayed[0] && line.terminator() == Zscii.NEWLINE);
+
+        // [zm op:read] The text is reduced to lower case, and [zm 10.7.2] only
+        // characters defined for both input and output can be stored, so
+        // anything else a source let through is dropped. Nothing above 255 can
+        // appear, since [zm 3.8.1] no input code does, so a byte holds each.
+        var typed = new ByteArrayOutputStream(line.text().size());
+        for (int code : line.text()) {
+            if (typed.size() == maxLength) {
+                break;
+            }
+            if (Zscii.isDefinedForInputAndOutput(code)) {
+                typed.write(Zscii.toLower(code, extraCharacters));
+            }
+        }
+        byte[] characters = typed.toByteArray();
+
+        // [zm op:read] Versions 1 to 4 store the text from byte 1 with a zero
+        // terminator. Versions 5 and later store the count in byte 1 and the
+        // text from byte 2, with no terminator.
+        int offset = early ? 1 : 2;
+        for (int i = 0; i < characters.length; i++) {
+            state.writeByte(textBuffer + offset + i, characters[i] & 0xFF);
+        }
+        if (early) {
+            state.writeByte(textBuffer + 1 + characters.length, 0);
+        } else {
+            state.writeByte(textBuffer + 1, characters.length);
+        }
+
+        // [zm op:read deviates] The standard says an interrupt routine
+        // returning true erases all input, but the remarks on section 7 show a
+        // timed-out command being continued from what was typed, and Frotz
+        // keeps the text, which Beyond Zork and Zork Zero rely on through the
+        // leftover count in byte 1. So the text stays, and only the terminator
+        // says the read was cut short.
+        if (lexing) {
+            writeParseTable(parse, characters, offset, dictionary, false);
+        }
+
+        // [zm op:read] In Version 5 and later this is a store instruction
+        // whose result is the terminating character: 13 for the enter key,
+        // whatever the keyboard called it, and 0 for a timeout.
+        if (!early) {
+            store(instruction, line.terminator());
+        }
+    }
+
+    private void readChar(Instruction instruction, int[] a) {
+        // [zm op:read_char] The first operand must be 1, presumably for input
+        // devices that were never built. Anything else, including no operand
+        // at all as strictz tries, is an error in the game, and there's still
+        // only the keyboard to read.
+        if (a.length == 0 || a[0] != 1) {
+            reportRuntimeError(instruction,
+                    "the input device must be 1, not " + (a.length == 0 ? "omitted" : String.valueOf(a[0])));
+        }
+
+        InputTimer timer = timer(a.length > 1 ? a[1] : 0, a.length > 2 ? a[2] : 0);
+        display.prepareForInput(inputStream() == 1);
+        store(instruction, readKey(timer, instruction.address()));
+    }
+
+    /**
+     * [zm op:read] The timer for a read or read_char: only in Version 4 and
+     * later, and only when both the time and the routine are supplied and
+     * non-zero.
+     */
+    private InputTimer timer(int time, int routine) {
+        if (header.version() < 4 || time == 0 || routine == 0) {
+            return null;
+        }
+        return new InputTimer(time, () -> callInterrupt(routine));
+    }
+
+    /**
+     * [zm op:read] Calls the interrupt routine in the middle of an input and
+     * reports whether it returned true, meaning stop reading.
+     *
+     * <p>The routine runs to completion here, inside the instruction that's
+     * waiting, by stepping the machine until the call chain is back to where
+     * it was. The return address is the instruction after the read, which the
+     * program counter already holds, and the result is pushed onto the
+     * caller's stack and popped straight off again, which leaves the state
+     * exactly as the read found it. A routine that quits or restarts the game
+     * ends the input too, since there's nothing to continue.
+     */
+    private boolean callInterrupt(int routine) {
+        int depth = state.frameNumber();
+        state.callRoutine(routine, new int[0], 0, state.programCounter());
+
+        while (!quit && state.frameNumber() > depth) {
+            step();
+        }
+        if (quit || state.frameNumber() < depth) {
+            return true;
+        }
+        return state.pop() != 0;
+    }
+
+    // [zm 10.2] From the file of commands while there is one, and from the
+    // keyboard when it runs out, so that a script can hand the game back to
+    // the player. replayed[0] says which it was.
+    private LineInput readLine(LineInputRequest request, boolean[] replayed) {
+        LineInput line;
+
+        // A line read is a fresh sitting, whatever a keypress before it
+        // burned, so its timer has its interval first.
+        replayNimbleAt = -1;
+        if (commandFile != null && commandFile.hasMore() && timerEndsReplayedRead(request.timer())) {
+            // [zm op:read] The routine ended the read, so nothing was typed and
+            // the terminator is 0.
+            replayed[0] = true;
+            return new LineInput(request.initial(), 0);
+        }
+
+        LineInput fromFile = commandFile == null ? null : commandFile.readLine(request);
+        if (fromFile != null) {
+            // [zm 7.1.1.1] Input is echoed to the screen. The keyboard does
+            // that as the player types, but nobody typed this, so the
+            // interpreter shows what the file said. [zm op:read] Only what the
+            // file said, though: characters a game left in the buffer for an
+            // interrupted command are the game's to redisplay, and Beyond Zork,
+            // Zork Zero, and Shogun all do.
+            for (int code : fromFile.text().subList(request.initial().size(), fromFile.text().size())) {
+                display.print(code);
+            }
+            if (fromFile.terminator() == Zscii.NEWLINE) {
+                display.print(Zscii.NEWLINE);
+            }
+            line = fromFile;
+            replayed[0] = true;
+            if (Zscii.isClick(line.terminator())) {
+                noteClick(commandFile.lastClick());
+            }
+        } else {
+            closeCommandFile();
+            line = input.readLine(request);
+            if (Zscii.isClick(line.terminator())) {
+                noteClick(input.lastClick());
+            }
+
+            // [zm 7.1.2.3] Stream 4 records what the player typed, and nothing
+            // that was played back to them.
+            streams.recordCommand(line.text(), line.terminator(), lastClick);
+        }
+
+        // [zm 7.1.1.1] The transcript gets the command either way.
+        streams.echoInput(line.text(), line.terminator());
+        return line;
+    }
+
+    private int readKey(InputTimer timer, int address) {
+        if (commandFile != null && commandFile.hasMore()) {
+            // Keys of a line still under the fingers beat the clock, and so
+            // does the same question asked again straight after its timer ended
+            // it: Custard's editor ends every timed read from its routine and
+            // loops back, and would otherwise never get a key at all. A timed
+            // read elsewhere is a different question and waits its own
+            // interval, which keeps Arthur's paced sequences on their timeline.
+            boolean nimble = commandFile.hasPendingKeys() || replayNimbleAt == address;
+            replayNimbleAt = -1;
+            if (!nimble && timerEndsReplayedRead(timer)) {
+                replayNimbleAt = address;
+                return 0;
+            }
+
+            int replayed = commandFile.readKey();
+            if (Zscii.isClick(replayed)) {
+                noteClick(commandFile.lastClick());
+            }
+            return replayed;
+        }
+
+        closeCommandFile();
+        int key = input.readKey(timer);
+        if (Zscii.isClick(key)) {
+            noteClick(input.lastClick());
+        }
+        streams.recordKey(key, lastClick);
+        return key;
+    }
+
+    /**
+     * [zm 10.2 deviates] A replay can't wait, so for a timed read one interval
+     * is taken to have passed before the file's input arrives: the interrupt
+     * routine runs once, and if it ends the read, the read ends with nothing
+     * typed and the file is left for the next one. A recorded timeout, a line
+     * of [0], is the same event and is taken with it. Without this a title
+     * screen that waits a while for any key, as Arthur's does, swallows a
+     * script's first command.
+     */
+    private boolean timerEndsReplayedRead(InputTimer timer) {
+        if (timer == null || !timer.interrupt()) {
+            return false;
+        }
+        if (commandFile != null) {
+            commandFile.takeTimeout();
+        }
+        return true;
+    }
+
+    // [zm 10.3.2] A click's position goes into the header extension, and stays
+    // for read_mouse.
+    private void noteClick(MouseClick click) {
+        if (click == null) {
+            return;
+        }
+        lastClick = click;
+        header.writeExtensionWord(1, click.x());
+        header.writeExtensionWord(2, click.y());
+    }
+
+    private void selectInputStream(Instruction instruction, int number) {
+        // [zm op:input_stream] and [zm 10.2] There are two: 0 for the keyboard
+        // and 1 for a file of commands.
+        switch (number) {
+            case 0 -> closeCommandFile();
+            case 1 -> {
+                // [zm 10.2.3] The frontend chooses the file however it likes,
+                // and if it chooses none the keyboard stays.
+                if (commandFile == null) {
+                    Reader commands = files.openCommandFile();
+                    if (commands != null) {
+                        playCommands(commands);
+                    }
+                }
+            }
+            default -> reportRuntimeError(instruction, "there is no input stream " + number);
+        }
+    }
+
+    private void closeCommandFile() {
+        if (commandFile != null) {
+            commandFile.close();
+            commandFile = null;
+        }
+    }
+
     private void showStatusLine(Instruction instruction) {
+        // [zm 8.2] Only Version 3 has a status line for the interpreter to
+        // draw, and [zm op:show_status] the opcode is to be treated as a nop
+        // where it appears by accident in later versions.
+        if (header.version() > 3) {
+            return;
+        }
+
         // [zm 8.2.2] The location is the object in the first global, and the
         // score and moves, or hours and minutes, are the next two. [zm 6.2]
         // Globals are variables $10 upward.
@@ -749,7 +1083,7 @@ public final class Interpreter {
         } else {
             // [zm 8.3.2] and [zm 8.3.3] Bit 0 for colors, [zm 8.7.1.1] bits 2
             // and 3 for bold and italic, bit 4 for fixed pitch, and
-            // [zm 10.5.3] bit 7 for timed input, which no input offers yet.
+            // [zm 10.5.3] bit 7 for timed input.
             int flags = header.flags1();
             flags = set(flags, COLORS_AVAILABLE, version >= 5 && can.contains(ScreenCapability.COLORS));
             flags = set(flags, BOLDFACE_AVAILABLE, can.contains(ScreenCapability.BOLD));
@@ -761,7 +1095,7 @@ public final class Interpreter {
                 flags = set(flags, SOUND_EFFECTS_AVAILABLE, false);
                 flags = set(flags, PICTURES_AVAILABLE, false);
             }
-            flags = set(flags, TIMED_INPUT_AVAILABLE, false);
+            flags = set(flags, TIMED_INPUT_AVAILABLE, input.supportsTimedInput());
             header.setFlags1(flags);
 
             // [zm 11.1.3] The interpreter number, and [zm 11.1.3.1] a letter
@@ -796,7 +1130,10 @@ public final class Interpreter {
         // Version 5 (bit 3), [zm 10.3.1.1] the mouse (bit 5), [zm 9.1.2] sound
         // effects (bit 7), and [zm 10.4.1.1] menus (bit 8). Bit 3 means
         // [zm 8.8.6] pictures in Version 6.
-        int flags2 = header.flags2() & ~WANTS_MENUS & ~WANTS_MOUSE & ~WANTS_SOUND_EFFECTS;
+        int flags2 = header.flags2() & ~WANTS_MENUS & ~WANTS_SOUND_EFFECTS;
+        if (!input.supportsMouse()) {
+            flags2 &= ~WANTS_MOUSE;
+        }
         boolean bit3 = version != 6 && can.contains(ScreenCapability.CHARACTER_GRAPHICS_FONT);
         if (!bit3) {
             flags2 &= ~WANTS_PICTURES;

@@ -7,8 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import io.github.jeffnyman.gruevm.core.random.ZMachineRandom;
 import io.github.jeffnyman.gruevm.zmachine.InterpreterNumber;
 import io.github.jeffnyman.gruevm.zmachine.ZMemory;
+import io.github.jeffnyman.gruevm.zmachine.input.Input;
 import io.github.jeffnyman.gruevm.zmachine.screen.TextWriterScreen;
 import io.github.jeffnyman.gruevm.zmachine.streams.FileChooser;
+import java.io.Reader;
 import java.io.StringWriter;
 import java.io.Writer;
 import java.util.List;
@@ -58,7 +60,7 @@ class ScreenOpcodesTest {
         @Test
         void saysWhatMachineItWasAskedToBe() {
             var memory = new ZMemory(TestStory.story(5, QUIT).build());
-            var interpreter = new Interpreter(memory, new TextWriterScreen(new StringWriter()), new ZMachineRandom(1),
+            var interpreter = new Interpreter(memory, new TextWriterScreen(new StringWriter()), Input.NONE, new ZMachineRandom(1),
                     FileChooser.NONE, InterpreterNumber.AMIGA, false);
 
             assertEquals(InterpreterNumber.AMIGA, interpreter.interpreterNumber());
@@ -68,7 +70,7 @@ class ScreenOpcodesTest {
         @Test
         void setsTheTandyBitWhenAsked() {
             var memory = new ZMemory(TestStory.story(3, QUIT).build());
-            new Interpreter(memory, new TextWriterScreen(new StringWriter()), new ZMachineRandom(1),
+            new Interpreter(memory, new TextWriterScreen(new StringWriter()), Input.NONE, new ZMachineRandom(1),
                     FileChooser.NONE, null, true);
 
             assertEquals(0x18, memory.readByte(0x01));
@@ -125,7 +127,7 @@ class ScreenOpcodesTest {
                     0xF3, 0x7F, 0x02, // output_stream #02
                     0xE5, 0x7F, 'h', 0xBB, // print_char 'h', new_line
                     QUIT).build());
-            var interpreter = new Interpreter(memory, new TextWriterScreen(new StringWriter()), new ZMachineRandom(1),
+            var interpreter = new Interpreter(memory, new TextWriterScreen(new StringWriter()), Input.NONE, new ZMachineRandom(1),
                     new OneTranscript(transcript), null, false);
 
             interpreter.run(100);
@@ -217,6 +219,11 @@ class ScreenOpcodesTest {
 
         @Override
         public Writer openCommandRecord() {
+            return null;
+        }
+
+        @Override
+        public Reader openCommandFile() {
             return null;
         }
     }
