@@ -162,7 +162,7 @@ class ScreenOpcodesTest {
         void showsTheStatusLineInVersion3() {
             var machine = Machine.of(TestStory.story(3, 0xBC, QUIT).word(TestStory.GLOBALS, 1)).run(); // show_status
 
-            assertNotNull(machine.interpreter.display().statusLine());
+            assertNotNull(machine.interpreter.screenModel().statusLine());
         }
 
         @Test
@@ -198,16 +198,6 @@ class ScreenOpcodesTest {
                     QUIT).run();
 
             assertEquals(List.of(2, 5), List.of(machine.memory.readWord(TABLE), machine.memory.readWord(TABLE + 2)));
-        }
-
-        @Test
-        void leavesTheVersion6ScreenForLater() {
-            // The routine the game starts in is at $500, with no locals.
-            var machine = Machine.of(TestStory.story(6, 0x00, 0xEB, 0x7F, 0x01).word(0x06, 0x140)); // set_window #01
-
-            var thrown = assertThrows(UnsupportedOperationException.class, machine::run);
-
-            assertEquals("At 0501, set_window #01: set_window is not implemented yet", thrown.getMessage());
         }
     }
 
