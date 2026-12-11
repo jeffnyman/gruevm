@@ -14,7 +14,11 @@ import io.github.jeffnyman.gruevm.zmachine.input.LineInputRequest;
 import io.github.jeffnyman.gruevm.zmachine.screen.TextWriterScreen;
 import io.github.jeffnyman.gruevm.zmachine.streams.FileChooser;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.PrintStream;
 import java.io.Reader;
 import java.io.StringWriter;
@@ -25,7 +29,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -349,9 +355,16 @@ public final class AcceptanceRun {
      * [zm 7.6] Files for a run, none of which touch the disk. A transcript or
      * command record the game turns on goes nowhere, since the run's own output
      * is the transcript, and there's no file of commands to offer, since the
-     * script is one. Nothing is ever asked, because there's nobody to ask.
+     * script is one. A script has to be able to save and restore, since the
+     * remarks on section 7 single that out as the thing a long test wants, so a
+     * saved game is kept in memory and handed back on the next restore.
+     * Auxiliary files are kept by name for the length of the run. Nothing is
+     * ever asked, because there's nobody to ask.
      */
     private static final class MemoryFiles implements FileChooser {
+        private final Map<String, ByteArrayOutputStream> auxiliary = new HashMap<>();
+        private ByteArrayOutputStream saved;
+
         @Override
         public Writer openTranscript() {
             return Writer.nullWriter();
@@ -365,6 +378,30 @@ public final class AcceptanceRun {
         @Override
         public Reader openCommandFile() {
             return null;
+        }
+
+        @Override
+        public OutputStream openSaveFile() {
+            saved = new ByteArrayOutputStream();
+            return saved;
+        }
+
+        @Override
+        public InputStream openRestoreFile() {
+            return saved == null || saved.size() == 0 ? null : new ByteArrayInputStream(saved.toByteArray());
+        }
+
+        @Override
+        public OutputStream openAuxiliaryFileToWrite(String name, boolean prompt) {
+            var file = new ByteArrayOutputStream();
+            auxiliary.put(name, file);
+            return file;
+        }
+
+        @Override
+        public InputStream openAuxiliaryFileToRead(String name, boolean prompt) {
+            ByteArrayOutputStream written = auxiliary.get(name);
+            return written == null ? null : new ByteArrayInputStream(written.toByteArray());
         }
     }
 

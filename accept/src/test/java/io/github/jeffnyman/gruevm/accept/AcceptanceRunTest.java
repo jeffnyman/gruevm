@@ -222,6 +222,29 @@ class AcceptanceRunTest {
         }
 
         @Test
+        void keepsASavedGameToRestore() throws IOException {
+            // save -> G00, print_num G00, je G00 #2 ?quit, restore -> G01,
+            // quit: "1" and then "2" when the game comes back.
+            int[] code = {0xBE, 0x00, 0xFF, 0x10, 0xE6, 0xBF, 0x10, 0x41, 0x10, 0x02, 0xC6, 0xBE, 0x01, 0xFF, 0x11,
+                0xBA};
+            var story = StoryBuilder.version(5, 2048).memoryMap(0x500, 0x500)
+                    .word(0x06, 0x500).word(0x0A, 0x80).word(0x0C, 0x200).word(0x08, 0x1F0)
+                    .set(0x1F0, 0).set(0x1F1, 7).word(0xFE + 12, 0x10C);
+            for (int i = 0; i < code.length; i++) {
+                story.set(0x500 + i, code[i]);
+            }
+            Files.write(dir.resolve("saving.z5"), story.build());
+            Path path = dir.resolve("saving.accept");
+            Files.writeString(path, "! SEED=1\n! GAME=saving.z5\n");
+
+            var result = AcceptanceRun.play(AcceptanceScript.load(path),
+                    new PrintStream(errors, true, StandardCharsets.UTF_8), null, null);
+
+            assertEquals("12", result.output());
+            assertEquals(AcceptanceEnding.QUIT, result.ending());
+        }
+
+        @Test
         void refusesAnInterpreterThatDoesNotExist() throws IOException {
             assertNull(play("! SEED=1\n! GAME=game.z5\n! INTERPRETER=vax\n"));
             assertTrue(errors.toString(StandardCharsets.UTF_8).startsWith(

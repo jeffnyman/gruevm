@@ -146,4 +146,64 @@ class GameStateTest {
         assertEquals(0, state.stack().length);
         assertEquals(TestStory.CODE, state.programCounter());
     }
+
+    @Test
+    void snapshotsAndRestoresTheWholeStateOfPlayButFlags2() {
+        var state = withRoutine();
+        state.push(7);
+        state.callRoutine(ROUTINE / 2, new int[] {0x4444}, 0x10, 0x510);
+        state.push(9);
+        state.setProgramCounter(0x520);
+        var saved = state.snapshot();
+
+        // The game goes on and changes everything.
+        state.writeVariable(1, 0x5555);
+        state.push(10);
+        state.writeVariable(0x11, 0x6666);
+        state.returnValue(3);
+        state.setProgramCounter(0x530);
+        state.writeWord(0x10, 0x0001); // the transcript bit, the player's
+
+        state.restore(saved);
+
+        assertEquals(0x520, state.programCounter());
+        assertEquals(2, state.frameNumber());
+        assertEquals(0x4444, state.readVariable(1));
+        assertEquals(0x2222, state.readVariable(2));
+        assertArrayEquals(new int[] {7, 9}, state.stack());
+        assertEquals(1, state.stackDepth());
+        assertEquals(0, state.readVariable(0x11));
+        assertEquals(0x0001, state.memory().readWord(0x10));
+        assertEquals(1, state.currentFrame().argumentCount());
+
+        // And the routine returns where it was always going to.
+        state.returnValue(4);
+        assertEquals(0x510, state.programCounter());
+        assertEquals(4, state.readVariable(0x10));
+    }
+
+    @Test
+    void keepsASnapshotApartFromTheGameThatGoesOn() {
+        var state = withRoutine();
+        state.callRoutine(ROUTINE / 2, new int[0], Instruction.NONE, 0x510);
+        var saved = state.snapshot();
+
+        state.writeVariable(1, 0x5555);
+        state.writeVariable(0x10, 0x6666);
+        state.restore(saved);
+        state.writeVariable(1, 0x7777);
+        state.restore(saved);
+
+        assertEquals(0x1111, state.readVariable(1));
+        assertEquals(0, state.readVariable(0x10));
+    }
+
+    @Test
+    void refusesAStateFromAStoryOfAnotherSize() {
+        var state = withRoutine();
+        var other = state(TestStory.story(3).memoryMap(0x400, 0x500)).snapshot();
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> state.restore(other));
+        assertEquals("The saved game has 1024 bytes of dynamic memory, but this story has 1280.", thrown.getMessage());
+    }
 }

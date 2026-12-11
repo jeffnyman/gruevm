@@ -21,6 +21,11 @@ import io.github.jeffnyman.gruevm.zmachine.lexing.Lexer;
 import io.github.jeffnyman.gruevm.zmachine.lexing.Token;
 import io.github.jeffnyman.gruevm.zmachine.objects.ObjectTable;
 import io.github.jeffnyman.gruevm.zmachine.objects.PropertyBlock;
+import io.github.jeffnyman.gruevm.zmachine.saves.AuxiliaryFileName;
+import io.github.jeffnyman.gruevm.zmachine.saves.Quetzal;
+import io.github.jeffnyman.gruevm.zmachine.saves.SavedGameException;
+import io.github.jeffnyman.gruevm.zmachine.saves.SavedState;
+import io.github.jeffnyman.gruevm.zmachine.saves.UndoHistory;
 import io.github.jeffnyman.gruevm.zmachine.screen.Screen;
 import io.github.jeffnyman.gruevm.zmachine.screen.ScreenCapability;
 import io.github.jeffnyman.gruevm.zmachine.screen.ScreenColor;
@@ -32,6 +37,9 @@ import io.github.jeffnyman.gruevm.zmachine.text.UnicodeTranslationTable;
 import io.github.jeffnyman.gruevm.zmachine.text.ZTextEncoder;
 import io.github.jeffnyman.gruevm.zmachine.text.Zscii;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.Reader;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -46,7 +54,7 @@ import java.util.Set;
  *
  * <p>Each step decodes the instruction at the program counter, moves the
  * program counter past it, evaluates the operands, and carries the opcode out.
- * Sound, saved games, and the Version 6 screen aren't here yet:
+ * Sound and the Version 6 screen aren't here yet:
  * an opcode that needs one of them stops the run with an
  * {@link UnsupportedOperationException} that names it, rather than guessing.
  */
@@ -95,6 +103,7 @@ public final class Interpreter {
     private final GameState state;
     private final List<String> runtimeErrors = new ArrayList<>();
     private final Set<String> reportedKinds = new HashSet<>();
+    private final UndoHistory undo = new UndoHistory();
     private ErrorLevel errorLevel = ErrorLevel.REPORT_ONCE;
     private boolean quit;
     private CommandFile commandFile;
@@ -105,6 +114,10 @@ public final class Interpreter {
     private int replayNimbleAt = -1;
     private MouseClick lastClick;
     private long instructionsExecuted;
+
+    // [zm 6.1.1.3] How many interrupt routines are running, inside which
+    // saving is illegal.
+    private int interruptDepth;
 
     /**
      * An interpreter for the story in {@code memory}, showing it on
@@ -203,6 +216,11 @@ public final class Interpreter {
     /** The decoder the interpreter reads instructions with. */
     public InstructionDecoder decoder() {
         return decoder;
+    }
+
+    /** [zm op:save_undo] The states the game has asked to be able to go back to. */
+    public UndoHistory undo() {
+        return undo;
     }
 
     /** Whether the game has quit. */
@@ -677,7 +695,13 @@ public final class Interpreter {
             // [zm 14.2.1] Extended opcodes from 30 up are ignored.
             case UNKNOWN -> { }
 
-            // Sound, saved games, and the Version 6 screen.
+            // Saved games and undo.
+            case SAVE -> save(instruction, a);
+            case RESTORE -> restore(instruction, a);
+            case SAVE_UNDO -> saveUndo(instruction);
+            case RESTORE_UNDO -> restoreUndo(instruction);
+
+            // Sound and the Version 6 screen.
             default -> throw notImplemented(instruction);
         }
     }
@@ -834,8 +858,15 @@ public final class Interpreter {
         int depth = state.frameNumber();
         state.callRoutine(routine, new int[0], 0, state.programCounter());
 
-        while (!quit && state.frameNumber() > depth) {
-            step();
+        // [zm 6.1.1.3] Saving is illegal inside an interrupt routine, so the
+        // save opcodes need to know they're inside one.
+        interruptDepth++;
+        try {
+            while (!quit && state.frameNumber() > depth) {
+                step();
+            }
+        } finally {
+            interruptDepth--;
         }
         if (quit || state.frameNumber() < depth) {
             return true;
@@ -1129,7 +1160,8 @@ public final class Interpreter {
         // give: [zm 8.1.5.1] pictures and the character graphics font in
         // Version 5 (bit 3), [zm 10.3.1.1] the mouse (bit 5), [zm 9.1.2] sound
         // effects (bit 7), and [zm 10.4.1.1] menus (bit 8). Bit 3 means
-        // [zm 8.8.6] pictures in Version 6.
+        // [zm 8.8.6] pictures in Version 6. [zm 6.1.4] Undo is provided, so
+        // bit 4 stays as the game set it.
         int flags2 = header.flags2() & ~WANTS_MENUS & ~WANTS_SOUND_EFFECTS;
         if (!input.supportsMouse()) {
             flags2 &= ~WANTS_MOUSE;
@@ -1152,6 +1184,211 @@ public final class Interpreter {
 
     private static int set(int flags, int bit, boolean on) {
         return on ? flags | bit : flags & ~bit;
+    }
+
+    private void save(Instruction instruction, int[] a) {
+        // [zm op:save] With operands, the Version 5 form saves a region of
+        // memory to an auxiliary file instead of the game.
+        if (a.length > 0) {
+            saveAuxiliary(instruction, a);
+            return;
+        }
+
+        boolean saved = false;
+        if (interruptDepth > 0) {
+            // [zm 6.1.1.3]
+            reportRuntimeError(instruction, "the game cannot be saved inside an interrupt routine");
+        } else {
+            OutputStream file = files.openSaveFile();
+            if (file != null) {
+                try (file) {
+                    Quetzal.write(state.snapshot().withProgramCounter(savePoint(instruction)), header,
+                            state.originalDynamicMemory(), file);
+                    saved = true;
+                } catch (IOException e) {
+                    // [zm 7.6.4] Reported to the player, as best this can.
+                    saved = false;
+                    reportRuntimeError(instruction, "the game could not be saved: " + e.getMessage());
+                }
+            }
+        }
+
+        // [zm op:save] Versions 1 to 3 branch on success; from Version 4 the
+        // result is stored, 1 for success and 0 for failure.
+        if (header.version() <= 3) {
+            branch(instruction, saved);
+        } else {
+            store(instruction, saved ? 1 : 0);
+        }
+    }
+
+    private void restore(Instruction instruction, int[] a) {
+        if (a.length > 0) {
+            restoreAuxiliary(instruction, a);
+            return;
+        }
+
+        InputStream file = files.openRestoreFile();
+        if (file != null) {
+            SavedState saved = null;
+            try (file) {
+                // [zm 6.1.2.1] The file must have been saved from this story,
+                // which the reader checks.
+                saved = Quetzal.read(file, header, state.originalDynamicMemory());
+            } catch (SavedGameException e) {
+                reportRuntimeError(instruction, "the saved game could not be restored: " + e.getMessage());
+            } catch (IOException e) {
+                reportRuntimeError(instruction, "the saved game could not be read: " + e.getMessage());
+            }
+
+            if (saved != null) {
+                resumeFrom(saved);
+                return;
+            }
+        }
+
+        // [zm op:restore] Failure returns 0 from Version 4, and in Versions 1
+        // to 3 the branch is never made at all.
+        if (header.version() >= 4) {
+            store(instruction, 0);
+        }
+    }
+
+    private void saveUndo(Instruction instruction) {
+        if (interruptDepth > 0) {
+            // [zm 6.1.1.3]
+            reportRuntimeError(instruction, "the game cannot be saved inside an interrupt routine");
+            store(instruction, 0);
+            return;
+        }
+
+        // [zm op:save_undo] Into the interpreter's own memory, with the same
+        // result as save: 1 now, and 2 when the state comes back.
+        undo.push(state.snapshot().withProgramCounter(savePoint(instruction)));
+        store(instruction, 1);
+    }
+
+    private void restoreUndo(Instruction instruction) {
+        // [zm op:restore_undo] Unspecified when nothing was saved, and an
+        // interpreter may simply ignore it, which here is a failed restore, 0.
+        SavedState saved = undo.pop();
+        if (saved != null) {
+            resumeFrom(saved);
+        } else {
+            store(instruction, 0);
+        }
+    }
+
+    // [quetzal 5.8] Where a saved state resumes: at the store byte of the save
+    // instruction from Version 4, or its branch data before that, so that the
+    // save can be completed with a result of 2 when the state comes back.
+    private int savePoint(Instruction instruction) {
+        return header.version() <= 3 ? instruction.address() + 1 : instruction.nextAddress() - 1;
+    }
+
+    /**
+     * Puts a saved state back and carries on from it as if the save that made
+     * it had just returned 2.
+     *
+     * <p>[zm 6.1.2] Everything is written back except Flags 2, which the state
+     * does itself. [zm 6.1.2.2] The header fields marked Rst are set again,
+     * since the game may have been saved by another interpreter on another
+     * screen, and [zm 8.6.1.3] in Version 3 the upper window collapses.
+     * [zm op:save] The result of 2 means "the game is being restored and is
+     * resuming execution again from here, the point where it was saved", which
+     * is done by finishing the save instruction's store or branch by hand.
+     */
+    private void resumeFrom(SavedState saved) {
+        state.restore(saved);
+        describeInterpreterInHeader();
+        if (header.version() == 3) {
+            display.splitWindow(0);
+        }
+
+        int pc = state.programCounter();
+        if (header.version() <= 3) {
+            Branch branch = InstructionDecoder.readBranch(memory, pc);
+            pc += InstructionDecoder.branchLength(memory, pc);
+            state.setProgramCounter(pc);
+            if (branch.onTrue()) {
+                if (branch.returnsFalse()) {
+                    state.returnValue(0);
+                } else if (branch.returnsTrue()) {
+                    state.returnValue(1);
+                } else {
+                    state.setProgramCounter(branch.target(pc));
+                }
+            }
+        } else {
+            int variable = memory.readByte(pc);
+            state.setProgramCounter(pc + 1);
+            state.writeVariable(variable, 2);
+        }
+    }
+
+    private void saveAuxiliary(Instruction instruction, int[] a) {
+        // [zm op:save] table bytes name prompt: a region of memory, its length,
+        // a suggested name, and whether to confirm it.
+        int table = a[0];
+        int length = a.length > 1 ? a[1] : 0;
+        String name = AuxiliaryFileName.sanitize(a.length > 2 ? readStringWithLength(a[2]) : "");
+        boolean prompt = a.length <= 3 || a[3] != 0;
+        boolean saved = false;
+
+        if (table + length > memory.length()) {
+            reportRuntimeError(instruction,
+                    "%d bytes from %04X run past the end of memory".formatted(length, table));
+        } else {
+            OutputStream file = files.openAuxiliaryFileToWrite(name, prompt);
+            if (file != null) {
+                try (file) {
+                    file.write(memory.copyOf(table, length));
+                    saved = true;
+                } catch (IOException e) {
+                    saved = false;
+                    reportRuntimeError(instruction, "the file " + name + " could not be written: " + e.getMessage());
+                }
+            }
+        }
+
+        store(instruction, saved ? 1 : 0);
+    }
+
+    private void restoreAuxiliary(Instruction instruction, int[] a) {
+        // [zm op:restore] With operands, returns the number of bytes loaded
+        // into the table, or 0 on failure.
+        int table = a[0];
+        int length = a.length > 1 ? a[1] : 0;
+        String name = AuxiliaryFileName.sanitize(a.length > 2 ? readStringWithLength(a[2]) : "");
+        boolean prompt = a.length <= 3 || a[3] != 0;
+        int loaded = 0;
+
+        InputStream file = files.openAuxiliaryFileToRead(name, prompt);
+        if (file != null) {
+            try (file) {
+                byte[] buffer = file.readNBytes(length);
+                loaded = buffer.length;
+                for (int i = 0; i < loaded; i++) {
+                    state.writeByte(table + i, buffer[i]);
+                }
+            } catch (IOException e) {
+                reportRuntimeError(instruction, "the file " + name + " could not be read: " + e.getMessage());
+                loaded = 0;
+            }
+        }
+
+        store(instruction, loaded);
+    }
+
+    // [zm op:save] A name is an array of ASCII characters preceded by a byte
+    // giving their number.
+    private String readStringWithLength(int address) {
+        int length = memory.readByte(address);
+        var characters = new StringBuilder(length);
+        for (int i = 0; i < length; i++) {
+            characters.append((char) memory.readByte(address + 1 + i));
+        }
+        return characters.toString();
     }
 
     // [zm 4.6] The result goes into the variable the store byte names.

@@ -4,6 +4,8 @@ import io.github.jeffnyman.gruevm.zmachine.StoryHeader;
 import io.github.jeffnyman.gruevm.zmachine.ZMemory;
 import io.github.jeffnyman.gruevm.zmachine.instructions.Instruction;
 import io.github.jeffnyman.gruevm.zmachine.instructions.RoutineHeader;
+import io.github.jeffnyman.gruevm.zmachine.saves.SavedFrame;
+import io.github.jeffnyman.gruevm.zmachine.saves.SavedState;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -280,6 +282,60 @@ public final class GameState {
         }
         memory.writeWord(FLAGS_2, flags2);
         start();
+    }
+
+    /** [zm 6.1.1] Captures the entire state of play as a copy. */
+    public SavedState snapshot() {
+        var saved = new ArrayList<SavedFrame>(frames.size());
+        for (CallFrame frame : frames) {
+            saved.add(new SavedFrame(frame.returnAddress(),
+                    frame.storeVariable() == Instruction.NONE ? SavedFrame.DISCARD : frame.storeVariable(),
+                    frame.locals(), frame.argumentCount(), frame.stackBase()));
+        }
+        return new SavedState(memory.copyOf(0, originalDynamicMemory.length), programCounter, saved, stack());
+    }
+
+    /**
+     * [zm 6.1.2] Writes a saved state of play back, except for Flags 2, which
+     * stays as the player has it.
+     *
+     * @throws IllegalArgumentException if the state's dynamic memory isn't
+     *     this story's size, or its call chain is empty or doesn't fit its
+     *     stack
+     */
+    public void restore(SavedState saved) {
+        Objects.requireNonNull(saved, "saved");
+        byte[] dynamic = saved.dynamicMemory();
+        int[] values = saved.stack();
+
+        if (dynamic.length != originalDynamicMemory.length) {
+            throw new IllegalArgumentException("The saved game has %d bytes of dynamic memory, but this story has %d."
+                    .formatted(dynamic.length, originalDynamicMemory.length));
+        }
+        if (saved.frames().isEmpty()) {
+            throw new IllegalArgumentException("The saved game has no call chain.");
+        }
+        for (SavedFrame frame : saved.frames()) {
+            if (frame.stackBase() > values.length || frame.locals().length > 15) {
+                throw new IllegalArgumentException("The saved game's call chain does not fit its stack.");
+            }
+        }
+
+        int flags2 = memory.readWord(FLAGS_2);
+        for (int address = 0; address < dynamic.length; address++) {
+            memory.writeByte(address, dynamic[address]);
+        }
+        memory.writeWord(FLAGS_2, flags2);
+
+        stack = Arrays.copyOf(values, Math.max(1024, values.length));
+        stackSize = values.length;
+        frames.clear();
+        for (SavedFrame frame : saved.frames()) {
+            frames.add(new CallFrame(frame.returnAddress(),
+                    frame.storeVariable() == SavedFrame.DISCARD ? Instruction.NONE : frame.storeVariable(),
+                    frame.locals(), frame.argumentCount(), frame.stackBase()));
+        }
+        programCounter = saved.programCounter();
     }
 
     // [zm 5.4] In Version 6 the game begins by calling the main routine.
