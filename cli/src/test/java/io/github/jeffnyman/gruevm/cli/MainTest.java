@@ -47,8 +47,15 @@ class MainTest {
         int entrySize = version <= 3 ? 9 : 14;
         int pointer = first + (version <= 3 ? 7 : 12);
         return StoryBuilder.version(version).memoryMap(0x0300, 0x0300)
-                .word(0x0A, OBJECTS).word(pointer, first + entrySize);
+                .word(0x0A, OBJECTS).word(pointer, first + entrySize)
+                // An empty dictionary at 0x2E0: the separators . , and ", 9-byte
+                // entries, and none of them.
+                .word(0x08, DICTIONARY).set(DICTIONARY, 3)
+                .set(DICTIONARY + 1, '.').set(DICTIONARY + 2, ',').set(DICTIONARY + 3, '"')
+                .set(DICTIONARY + 4, 9);
     }
+
+    private static final int DICTIONARY = 0x2E0;
 
     private Path story(String name, byte[] bytes) throws IOException {
         Path file = dir.resolve(name);
@@ -65,8 +72,9 @@ class MainTest {
                 test.z3: ZMachine
                   version 3, release 88, serial 840726
                   dynamic memory to 0300, high memory from 0300, 1024 bytes on disk
-                  declared length 1024, checksum 008B matches
+                  declared length 1024, checksum 0113 matches
                   1 objects, the first named ""
+                  0 dictionary words, separators .,"
                 """, out());
         assertEquals("", err());
     }
@@ -83,7 +91,7 @@ class MainTest {
                 .build());
 
         assertEquals(0, run(file.toString()));
-        assertTrue(out().endsWith("  1 objects, the first named \"lamp\"\n"), out());
+        assertTrue(out().contains("\n  1 objects, the first named \"lamp\"\n"), out());
     }
 
     @Test
