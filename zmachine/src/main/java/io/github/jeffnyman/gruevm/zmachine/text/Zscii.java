@@ -90,6 +90,32 @@ public final class Zscii {
         return NONE;
     }
 
+    /**
+     * [zm 3.8] Whether a code is defined for both input and output: the ASCII
+     * range and the extra characters.
+     */
+    public static boolean isDefinedForInputAndOutput(int zscii) {
+        return (zscii >= SPACE && zscii <= TILDE)
+                || (zscii >= UnicodeTranslationTable.FIRST_ZSCII && zscii <= UnicodeTranslationTable.LAST_ZSCII);
+    }
+
+    /**
+     * The ZSCII code for a Unicode character, or {@link #NONE} if there's none.
+     *
+     * <p>Line feed and carriage return are the newline, backspace and delete
+     * are delete, and escape is escape. [zm 3.8.3] The ASCII range is itself,
+     * and [zm 3.8.5] anything else is whatever the translation table gives it.
+     */
+    public static int fromUnicode(char unicode, UnicodeTranslationTable extraCharacters) {
+        Objects.requireNonNull(extraCharacters, "extraCharacters");
+        return switch (unicode) {
+            case 0x0A, 0x0D -> NEWLINE;
+            case 0x08, 0x7F -> DELETE;
+            case 0x1B -> ESCAPE;
+            default -> unicode >= SPACE && unicode <= TILDE ? unicode : extraCharacters.zsciiFor(unicode);
+        };
+    }
+
     // [zm 3.8.5.4.5] U+0000 to U+001F and U+007F to U+009F.
     private static boolean isControlCode(int c) {
         return c < 0x20 || (c >= 0x7F && c <= 0x9F);

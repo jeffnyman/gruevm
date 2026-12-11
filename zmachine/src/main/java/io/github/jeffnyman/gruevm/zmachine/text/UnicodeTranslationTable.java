@@ -101,4 +101,14 @@ public final class UnicodeTranslationTable {
         int index = zscii - FIRST_ZSCII;
         return index < 0 || index >= unicode.length ? Zscii.NONE : unicode[index];
     }
+
+    /** The ZSCII code for a Unicode character, or {@link Zscii#NONE} if the table has none. */
+    public int zsciiFor(char character) {
+        for (int i = 0; i < unicode.length; i++) {
+            if (unicode[i] == character) {
+                return FIRST_ZSCII + i;
+            }
+        }
+        return Zscii.NONE;
+    }
 }
