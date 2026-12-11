@@ -106,21 +106,6 @@ class AcceptanceRunTest {
     }
 
     @Nested
-    class Stories {
-        @Test
-        void areToldApartByTheirFirstBytes() {
-            assertEquals(AcceptanceRun.StoryKind.Z_MACHINE, AcceptanceRun.kindOf(StoryBuilder.version(5).build()));
-            assertEquals(AcceptanceRun.StoryKind.GLULX, AcceptanceRun.kindOf("Glul\0\3\1\3".getBytes(
-                    StandardCharsets.ISO_8859_1)));
-            assertEquals(AcceptanceRun.StoryKind.BLORB, AcceptanceRun.kindOf("FORM\0\0\0\4IFRS".getBytes(
-                    StandardCharsets.ISO_8859_1)));
-            assertEquals(AcceptanceRun.StoryKind.AA_MACHINE, AcceptanceRun.kindOf("FORM\0\0\0\4AAVM".getBytes(
-                    StandardCharsets.ISO_8859_1)));
-            assertEquals(AcceptanceRun.StoryKind.UNKNOWN, AcceptanceRun.kindOf(new byte[100]));
-        }
-    }
-
-    @Nested
     class Plays {
         @TempDir
         Path dir;

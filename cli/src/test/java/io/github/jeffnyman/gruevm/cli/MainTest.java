@@ -259,10 +259,14 @@ class MainTest {
 
     @Test
     void stopsAtWhatIsNotImplementedYet() throws IOException {
-        Path file = story("sound.z5", story(5).set(START, 0xF5).set(START + 1, 0x7F).set(START + 2, 0x01).build());
+        // [zm 5.4] The main routine at $380, with no locals, whose first
+        // instruction is mouse_window #01, which belongs to the Version 6
+        // screen.
+        Path file = story("mouse.z6", story(6).word(0x06, START / 4).set(START, 0).set(START + 1, 0xBE)
+                .set(START + 2, 0x17).set(START + 3, 0x7F).set(START + 4, 0x01).build());
 
         assertEquals(3, play("", true, file.toString(), "--run"));
-        assertEquals("\ngruevm: stopped after 0 instructions: At 0380, sound_effect #01: sound_effect is not "
+        assertEquals("\ngruevm: stopped after 0 instructions: At 0381, mouse_window #01: mouse_window is not "
                 + "implemented yet\n", err());
     }
 
@@ -400,5 +404,62 @@ class MainTest {
         assertEquals("01", out());
         assertEquals("Restore from: Save to: ", err());
         assertTrue(Files.exists(saved));
+    }
+
+    // A Blorb file packaging the bytes as a Z-code game.
+    private static byte[] packaged(byte[] game) {
+        var body = new ByteArrayOutputStream();
+        body.writeBytes("IFRS".getBytes(StandardCharsets.US_ASCII));
+        blorbChunk(body, "RIdx", new byte[] {0, 0, 0, 1, 'E', 'x', 'e', 'c', 0, 0, 0, 0, 0, 0, 0, 36});
+        blorbChunk(body, "ZCOD", game);
+        var file = new ByteArrayOutputStream();
+        blorbChunk(file, "FORM", body.toByteArray());
+        return file.toByteArray();
+    }
+
+    private static void blorbChunk(ByteArrayOutputStream output, String id, byte[] data) {
+        output.writeBytes(id.getBytes(StandardCharsets.US_ASCII));
+        output.write(data.length >>> 24);
+        output.write(data.length >>> 16);
+        output.write(data.length >>> 8);
+        output.write(data.length);
+        output.writeBytes(data);
+        if ((data.length & 1) != 0) {
+            output.write(0);
+        }
+    }
+
+    @Test
+    void bleepsWithTheTerminalsBell() throws IOException {
+        // sound_effect #01, then quit.
+        Path file = story("bleep.z5", story(5).set(START, 0xF5).set(START + 1, 0x7F).set(START + 2, 0x01)
+                .set(START + 3, 0xBA).build());
+
+        assertEquals(0, play("", true, file.toString(), "--run"));
+        assertEquals("\u0007", out());
+    }
+
+    @Test
+    void playsAGamePackagedWithItsResources() throws IOException {
+        Path file = story("game.zblorb", packaged(Files.readAllBytes(game())));
+
+        assertEquals(0, play("Look\n", true, file.toString(), "--run"));
+        assertEquals(">Look\nl\n", out());
+        assertEquals("", err());
+    }
+
+    @Test
+    void saysWhenTheResourceFileNamedIsMissingAndPlaysOn() throws IOException {
+        assertEquals(0, play("Look\n", true, game().toString(), "--blorb", dir.resolve("none.blb").toString()));
+        assertEquals(">Look\nl\n", out());
+        assertEquals("gruevm: no such file: " + dir.resolve("none.blb") + "\n", err());
+    }
+
+    @Test
+    void refusesToPlayAGlulxGame() throws IOException {
+        Path file = story("game.ulx", "Glul\0\3\1\3".getBytes(StandardCharsets.US_ASCII));
+
+        assertEquals(1, play("", true, file.toString(), "--run"));
+        assertEquals("gruevm: game.ulx is a Glulx game, and GrueVM plays only the Z-Machine so far\n", err());
     }
 }

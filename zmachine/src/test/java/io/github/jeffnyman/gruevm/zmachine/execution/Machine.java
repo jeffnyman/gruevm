@@ -5,6 +5,7 @@ import io.github.jeffnyman.gruevm.zmachine.StoryBuilder;
 import io.github.jeffnyman.gruevm.zmachine.ZMemory;
 import io.github.jeffnyman.gruevm.zmachine.input.Input;
 import io.github.jeffnyman.gruevm.zmachine.screen.TextWriterScreen;
+import io.github.jeffnyman.gruevm.zmachine.sound.Sound;
 import io.github.jeffnyman.gruevm.zmachine.streams.FileChooser;
 import java.io.StringWriter;
 
@@ -14,10 +15,10 @@ final class Machine {
     final Interpreter interpreter;
     private final StringWriter screen = new StringWriter();
 
-    private Machine(byte[] story, Input input, FileChooser files) {
+    private Machine(byte[] story, Input input, FileChooser files, Sound sound) {
         memory = new ZMemory(story);
         interpreter = new Interpreter(memory, new TextWriterScreen(screen), input, new ZMachineRandom(1234), files,
-                null, false);
+                sound, null, false);
     }
 
     /** Everything the game has printed to the screen. */
@@ -28,17 +29,22 @@ final class Machine {
 
     /** A machine for {@code version} with {@code code} at $500. */
     static Machine of(int version, int... code) {
-        return new Machine(TestStory.story(version, code).build(), Input.NONE, FileChooser.NONE);
+        return new Machine(TestStory.story(version, code).build(), Input.NONE, FileChooser.NONE, Sound.NONE);
     }
 
     /** A machine for a story already laid out. */
     static Machine of(StoryBuilder story) {
-        return new Machine(story.build(), Input.NONE, FileChooser.NONE);
+        return new Machine(story.build(), Input.NONE, FileChooser.NONE, Sound.NONE);
     }
 
     /** A machine for a story already laid out, with a keyboard and files. */
     static Machine of(StoryBuilder story, Input input, FileChooser files) {
-        return new Machine(story.build(), input, files);
+        return new Machine(story.build(), input, files, Sound.NONE);
+    }
+
+    /** A machine for a story already laid out, making sound through {@code sound}. */
+    static Machine of(StoryBuilder story, Sound sound) {
+        return new Machine(story.build(), Input.NONE, FileChooser.NONE, sound);
     }
 
     /** Runs to the end, which the code must reach within a thousand instructions. */

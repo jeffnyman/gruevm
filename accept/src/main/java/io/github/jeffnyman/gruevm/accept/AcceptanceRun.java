@@ -1,6 +1,9 @@
 package io.github.jeffnyman.gruevm.accept;
 
 import io.github.jeffnyman.gruevm.core.random.ZMachineRandom;
+import io.github.jeffnyman.gruevm.core.story.LoadedStory;
+import io.github.jeffnyman.gruevm.core.story.StoryFormat;
+import io.github.jeffnyman.gruevm.core.story.StoryLoader;
 import io.github.jeffnyman.gruevm.zmachine.InterpreterNumber;
 import io.github.jeffnyman.gruevm.zmachine.StoryFormatException;
 import io.github.jeffnyman.gruevm.zmachine.ZMemory;
@@ -12,6 +15,7 @@ import io.github.jeffnyman.gruevm.zmachine.input.InputTimer;
 import io.github.jeffnyman.gruevm.zmachine.input.LineInput;
 import io.github.jeffnyman.gruevm.zmachine.input.LineInputRequest;
 import io.github.jeffnyman.gruevm.zmachine.screen.TextWriterScreen;
+import io.github.jeffnyman.gruevm.zmachine.sound.Sound;
 import io.github.jeffnyman.gruevm.zmachine.streams.FileChooser;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -53,54 +57,6 @@ public final class AcceptanceRun {
 
     private AcceptanceRun() {}
 
-    /** The kinds of story file a script might name. */
-    public enum StoryKind {
-        /** A Z-Machine story, which is what GrueVM plays so far. */
-        Z_MACHINE("ZMachine"),
-        /** A Glulx story. */
-        GLULX("Glulx"),
-        /** [blorb] A Blorb resource file, which may hold a game. */
-        BLORB("Blorb"),
-        /** An Aa-machine story. */
-        AA_MACHINE("AaMachine"),
-        /** None of these. */
-        UNKNOWN("Unknown");
-
-        private final String displayName;
-
-        StoryKind(String displayName) {
-            this.displayName = displayName;
-        }
-
-        @Override
-        public String toString() {
-            return displayName;
-        }
-    }
-
-    /**
-     * What kind of story {@code bytes} hold, from their leading bytes. A Blorb
-     * file is an IFF FORM of type IFRS, an Aa-machine story one of type AAVM,
-     * a Glulx story starts with "Glul", and [zm 11.1] a Z-Machine story's first
-     * byte is its version, 1 to 8.
-     */
-    public static StoryKind kindOf(byte[] bytes) {
-        Objects.requireNonNull(bytes, "bytes");
-        if (bytes.length >= 12 && startsWith(bytes, 0, "FORM") && startsWith(bytes, 8, "IFRS")) {
-            return StoryKind.BLORB;
-        }
-        if (bytes.length >= 12 && startsWith(bytes, 0, "FORM") && startsWith(bytes, 8, "AAVM")) {
-            return StoryKind.AA_MACHINE;
-        }
-        if (bytes.length >= 4 && startsWith(bytes, 0, "Glul")) {
-            return StoryKind.GLULX;
-        }
-        if (bytes.length >= 64 && bytes[0] >= 1 && bytes[0] <= 8) {
-            return StoryKind.Z_MACHINE;
-        }
-        return StoryKind.UNKNOWN;
-    }
-
     /**
      * Plays the script and returns what happened, or null after saying on
      * {@code errors} why the game couldn't be played.
@@ -116,19 +72,13 @@ public final class AcceptanceRun {
         String name = script.scriptPath().getFileName().toString();
 
         Path game = script.gamePath();
-        if (!Files.isRegularFile(game)) {
-            errors.println("gruevm: no such file: " + game);
+        LoadedStory story = StoryLoader.load(game, script.blorbPath(), errors);
+        if (story == null) {
             return null;
         }
-        byte[] bytes = Files.readAllBytes(game);
-        StoryKind kind = kindOf(bytes);
-        if (kind == StoryKind.UNKNOWN) {
-            errors.println("gruevm: " + game.getFileName() + " is not a story file GrueVM recognizes");
-            return null;
-        }
-        if (kind != StoryKind.Z_MACHINE) {
+        if (story.format() != StoryFormat.Z_MACHINE) {
             errors.println("gruevm: " + name + ": acceptance scripts play Z-machine games so far, and this game is "
-                    + kind);
+                    + story.format());
             return null;
         }
 
@@ -151,7 +101,7 @@ public final class AcceptanceRun {
 
         ZMemory memory;
         try {
-            memory = new ZMemory(bytes);
+            memory = new ZMemory(story.bytes());
         } catch (StoryFormatException e) {
             errors.println("gruevm: " + game.getFileName() + ": " + e.getMessage());
             return null;
@@ -170,7 +120,16 @@ public final class AcceptanceRun {
         // the script does; with the console behind it, the player carries on
         // from there and is told so.
         Input input = resume == null ? Input.NONE : new AnnouncedInput(resume, errors);
-        var interpreter = new Interpreter(memory, screen, input, random, new MemoryFiles(), machine, script.tandy());
+        var interpreter = new Interpreter(memory, screen, input, random, new MemoryFiles(), Sound.NONE, machine,
+                script.tandy());
+        if (story.resources() != null) {
+            try {
+                interpreter.useResources(story.resources());
+            } catch (IllegalArgumentException e) {
+                // [blorb 6] Complain righteously, then carry on without.
+                errors.println("gruevm: ignoring the resource file: " + e.getMessage());
+            }
+        }
 
         var commands = new MarkedCommands(script, output, random);
         interpreter.playCommands(commands);
