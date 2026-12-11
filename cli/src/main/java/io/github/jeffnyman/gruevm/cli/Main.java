@@ -1,6 +1,10 @@
 package io.github.jeffnyman.gruevm.cli;
 
+import io.github.jeffnyman.gruevm.core.blorb.BlorbFile;
 import io.github.jeffnyman.gruevm.core.random.ZMachineRandom;
+import io.github.jeffnyman.gruevm.core.story.LoadedStory;
+import io.github.jeffnyman.gruevm.core.story.StoryFormat;
+import io.github.jeffnyman.gruevm.core.story.StoryLoader;
 import io.github.jeffnyman.gruevm.zmachine.InterpreterNumber;
 import io.github.jeffnyman.gruevm.zmachine.Story;
 import io.github.jeffnyman.gruevm.zmachine.StoryFormatException;
@@ -20,6 +24,7 @@ import io.github.jeffnyman.gruevm.zmachine.text.ZTextEncoder;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintStream;
 import java.io.Reader;
@@ -50,6 +55,7 @@ public final class Main {
               --transcript <file>      write the transcript the game keeps to a file
               --record <file>          write the commands typed to a file
               --save <file>            save to and restore from this file, unasked
+              --blorb <file>           take sounds from this resource file
               --seed <number>          seed the game's random numbers, so a play repeats
               --interpreter <machine>  tell the game which machine it is running on
               --tandy                  set the Tandy bit for a Version 1 to 3 game
@@ -108,8 +114,26 @@ public final class Main {
 
         Path path = Path.of(options.story);
         Story story;
+        BlorbFile resources = null;
         try {
-            story = Story.load(path);
+            if (options.run) {
+                // [blorb 5] A game to play may come packaged with its resources,
+                // or have them beside it.
+                LoadedStory loaded = StoryLoader.load(path, options.blorb == null ? null : Path.of(options.blorb),
+                        err);
+                if (loaded == null) {
+                    return 1;
+                }
+                if (loaded.format() != StoryFormat.Z_MACHINE) {
+                    err.println(PROGRAM + ": " + path.getFileName() + " is a " + loaded.format()
+                            + " game, and GrueVM plays only the Z-Machine so far");
+                    return 1;
+                }
+                story = Story.of(loaded.bytes());
+                resources = loaded.resources();
+            } else {
+                story = Story.load(path);
+            }
         } catch (IOException e) {
             err.println(PROGRAM + ": cannot read " + path + ": " + e.getMessage());
             return 1;
@@ -119,7 +143,7 @@ public final class Main {
         }
 
         if (options.run) {
-            return play(story, options, in, echoInput, out, err);
+            return play(story, resources, options, in, echoInput, out, err);
         }
 
         try {
@@ -159,13 +183,17 @@ public final class Main {
         try {
             return Acceptance.run(Path.of(args[1]), mode, script -> {
                 try {
-                    var story = Story.load(script.gamePath());
-                    return new ConsoleInput(console, echoInput ? screen : null, story.header().version(),
-                            UnicodeTranslationTable.forStory(story.header(), story.memory()));
+                    LoadedStory loaded = StoryLoader.load(script.gamePath(), script.blorbPath(),
+                            new PrintStream(OutputStream.nullOutputStream()));
+                    if (loaded != null) {
+                        var story = Story.of(loaded.bytes());
+                        return new ConsoleInput(console, echoInput ? screen : null, story.header().version(),
+                                UnicodeTranslationTable.forStory(story.header(), story.memory()));
+                    }
                 } catch (IOException | StoryFormatException e) {
                     // The run itself will say what's wrong with the story.
-                    return new ConsoleInput(console, echoInput ? screen : null, 5, UnicodeTranslationTable.DEFAULT);
                 }
+                return new ConsoleInput(console, echoInput ? screen : null, 5, UnicodeTranslationTable.DEFAULT);
             }, screen, out, err);
         } catch (IOException e) {
             err.println(PROGRAM + ": " + e.getMessage());
@@ -173,8 +201,8 @@ public final class Main {
         }
     }
 
-    private static int play(Story story, Options options, Reader in, boolean echoInput, PrintStream out,
-            PrintStream err) {
+    private static int play(Story story, BlorbFile resources, Options options, Reader in, boolean echoInput,
+            PrintStream out, PrintStream err) {
         // [zm 16] and [zm 3.8.5] The font 3 characters and the accented ones
         // are Unicode, which goes out as UTF-8.
         Writer screen = new OutputStreamWriter(out, StandardCharsets.UTF_8);
@@ -188,7 +216,15 @@ public final class Main {
                 new ConsoleInput(console, echoInput ? screen : null, header.version(), extraCharacters),
                 options.seed > 0 ? new ZMachineRandom(options.seed) : new ZMachineRandom(),
                 new ConsoleFiles(options.transcript, options.record, options.save, console, err),
-                options.machine, options.tandy);
+                new ConsoleSound(screen), options.machine, options.tandy);
+        if (resources != null) {
+            try {
+                interpreter.useResources(resources);
+            } catch (IllegalArgumentException e) {
+                // [blorb 6] Complain righteously, then carry on without.
+                err.println(PROGRAM + ": ignoring the resource file: " + e.getMessage());
+            }
+        }
 
         try {
             if (options.commands != null) {
@@ -300,6 +336,7 @@ public final class Main {
         String transcript;
         String record;
         String save;
+        String blorb;
         int seed;
         InterpreterNumber machine;
 
@@ -323,6 +360,7 @@ public final class Main {
                     case "--transcript" -> options.transcript = value;
                     case "--record" -> options.record = value;
                     case "--save" -> options.save = value;
+                    case "--blorb" -> options.blorb = value;
                     case "--seed" -> options.seed = value == null ? 0 : parsePositive(value);
                     case "--interpreter" -> options.machine = value == null
                             ? null
@@ -335,7 +373,7 @@ public final class Main {
                 // Every option that takes a value needs a good one, and asks
                 // for the game to be played.
                 switch (args[i]) {
-                    case "--commands", "--transcript", "--record", "--save", "--seed", "--interpreter" -> {
+                    case "--commands", "--transcript", "--record", "--save", "--blorb", "--seed", "--interpreter" -> {
                         boolean good = switch (args[i]) {
                             case "--seed" -> options.seed > 0;
                             case "--interpreter" -> options.machine != null;
