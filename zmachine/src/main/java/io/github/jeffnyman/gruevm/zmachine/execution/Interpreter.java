@@ -1,6 +1,7 @@
 package io.github.jeffnyman.gruevm.zmachine.execution;
 
 import io.github.jeffnyman.gruevm.core.random.ZMachineRandom;
+import io.github.jeffnyman.gruevm.zmachine.InterpreterNumber;
 import io.github.jeffnyman.gruevm.zmachine.StoryHeader;
 import io.github.jeffnyman.gruevm.zmachine.ZMemory;
 import io.github.jeffnyman.gruevm.zmachine.instructions.Branch;
@@ -13,7 +14,14 @@ import io.github.jeffnyman.gruevm.zmachine.lexing.Lexer;
 import io.github.jeffnyman.gruevm.zmachine.lexing.Token;
 import io.github.jeffnyman.gruevm.zmachine.objects.ObjectTable;
 import io.github.jeffnyman.gruevm.zmachine.objects.PropertyBlock;
+import io.github.jeffnyman.gruevm.zmachine.screen.Screen;
+import io.github.jeffnyman.gruevm.zmachine.screen.ScreenCapability;
+import io.github.jeffnyman.gruevm.zmachine.screen.ScreenColor;
+import io.github.jeffnyman.gruevm.zmachine.screen.ScreenModel;
+import io.github.jeffnyman.gruevm.zmachine.streams.FileChooser;
+import io.github.jeffnyman.gruevm.zmachine.streams.OutputStreams;
 import io.github.jeffnyman.gruevm.zmachine.text.ZTextDecoder;
+import io.github.jeffnyman.gruevm.zmachine.text.UnicodeTranslationTable;
 import io.github.jeffnyman.gruevm.zmachine.text.ZTextEncoder;
 import io.github.jeffnyman.gruevm.zmachine.text.Zscii;
 import java.util.ArrayList;
@@ -29,17 +37,47 @@ import java.util.Set;
  *
  * <p>Each step decodes the instruction at the program counter, moves the
  * program counter past it, evaluates the operands, and carries the opcode out.
- * The screen, the keyboard, sound, and saved games aren't here yet: an opcode
- * that needs one of them stops the run with an
+ * The keyboard, sound, saved games, and the Version 6 screen aren't here yet:
+ * an opcode that needs one of them stops the run with an
  * {@link UnsupportedOperationException} that names it, rather than guessing.
  */
 public final class Interpreter {
+    // [zm 11.1] Flags 1 in Versions 1 to 3.
+    private static final int TIME_STATUS_LINE = 1 << 1;
+    private static final int TANDY = 1 << 3;
+    private static final int STATUS_LINE_UNAVAILABLE = 1 << 4;
+    private static final int SCREEN_SPLITTING_AVAILABLE = 1 << 5;
+    private static final int VARIABLE_PITCH_FONT_DEFAULT = 1 << 6;
+
+    // [zm 11.1] Flags 1 from Version 4.
+    private static final int COLORS_AVAILABLE = 1 << 0;
+    private static final int PICTURES_AVAILABLE = 1 << 1;
+    private static final int BOLDFACE_AVAILABLE = 1 << 2;
+    private static final int ITALIC_AVAILABLE = 1 << 3;
+    private static final int FIXED_SPACE_AVAILABLE = 1 << 4;
+    private static final int SOUND_EFFECTS_AVAILABLE = 1 << 5;
+    private static final int TIMED_INPUT_AVAILABLE = 1 << 7;
+
+    // [zm 11.1] Flags 2.
+    private static final int WANTS_PICTURES = 1 << 3;
+    private static final int WANTS_MOUSE = 1 << 5;
+    private static final int WANTS_SOUND_EFFECTS = 1 << 7;
+    private static final int WANTS_MENUS = 1 << 8;
+
+    // [zm 11.1.7.4] Flags 3.
+    private static final int WANTS_TRANSPARENCY = 1;
+
     private final ZMemory memory;
     private final StoryHeader header;
+    private final ScreenModel display;
+    private final OutputStreams streams;
     private final Output output;
+    private final InterpreterNumber interpreterNumber;
+    private final boolean tandy;
     private final ZMachineRandom random;
     private final ZTextDecoder text;
     private final ZTextEncoder encoder;
+    private final UnicodeTranslationTable extraCharacters;
     private final ObjectTable objects;
     private final DictionaryTable dictionary;
     private final InstructionDecoder decoder;
@@ -51,25 +89,71 @@ public final class Interpreter {
     private long instructionsExecuted;
 
     /**
-     * An interpreter for the story in {@code memory}, printing to {@code output}
-     * and drawing random numbers from {@code random}.
+     * An interpreter for the story in {@code memory}, showing it on
+     * {@code screen} and drawing random numbers from {@code random}, with no
+     * files, as the IBM PC.
      */
-    public Interpreter(ZMemory memory, Output output, ZMachineRandom random) {
+    public Interpreter(ZMemory memory, Screen screen, ZMachineRandom random) {
+        this(memory, screen, random, FileChooser.NONE, null, false);
+    }
+
+    /**
+     * An interpreter for the story in {@code memory}.
+     *
+     * @param screen where the game is shown
+     * @param random where random numbers come from
+     * @param files where transcripts and records of commands go
+     * @param interpreterNumber [zm 11.1.3] the machine the game is told it's
+     *     running on, or null for the usual one
+     * @param tandy [zm 11.1] whether to set the Tandy bit, which a few early
+     *     games read to change their banner or tone down their prose
+     */
+    public Interpreter(ZMemory memory, Screen screen, ZMachineRandom random, FileChooser files,
+            InterpreterNumber interpreterNumber, boolean tandy) {
         this.memory = Objects.requireNonNull(memory, "memory");
-        this.output = Objects.requireNonNull(output, "output");
         this.random = Objects.requireNonNull(random, "random");
+        this.interpreterNumber = interpreterNumber;
+        this.tandy = tandy;
         header = new StoryHeader(memory);
+        display = new ScreenModel(screen, header, memory);
         text = new ZTextDecoder(memory, header);
         encoder = ZTextEncoder.forStory(header, memory);
+        extraCharacters = UnicodeTranslationTable.forStory(header, memory);
         objects = new ObjectTable(memory, header, text);
         dictionary = DictionaryTable.standard(memory, header, text, encoder);
         decoder = new InstructionDecoder(memory, header, text);
         state = new GameState(memory, header);
+        streams = new OutputStreams(display, state, header, extraCharacters, Objects.requireNonNull(files, "files"));
+        output = streams;
+        describeInterpreterInHeader();
     }
 
     /** The story's header. */
     public StoryHeader header() {
         return header;
+    }
+
+    /** The screen as the game sees it. */
+    public ScreenModel display() {
+        return display;
+    }
+
+    /** [zm 7] The output streams. */
+    public OutputStreams streams() {
+        return streams;
+    }
+
+    /**
+     * [zm 11.1.3] The machine the game is told it's running on: the one asked
+     * for, or else the IBM PC, or the DEC-20 for a Version 6 game on a screen
+     * without pictures, which is every screen so far. Infocom's Version 6 games
+     * take an IBM PC to have pictures.
+     */
+    public InterpreterNumber interpreterNumber() {
+        if (interpreterNumber != null) {
+            return interpreterNumber;
+        }
+        return header.version() == 6 ? InterpreterNumber.DEC_SYSTEM_20 : InterpreterNumber.IBM_PC;
     }
 
     /** The program counter, stack, and call frames. */
@@ -190,6 +274,18 @@ public final class Interpreter {
     }
 
     private void execute(Instruction instruction, int[] a) {
+        // [zm 7.4] The game may have set or cleared the transcript bit directly
+        // since the last instruction, and stream 2 must agree with it before
+        // anything is printed.
+        if (!streams.syncWithHeader()) {
+            reportRuntimeError(instruction, "no transcript file is available");
+        }
+
+        // The Version 6 screen is a model of its own, which isn't here yet.
+        if (header.version() == 6 && isScreenOpcode(instruction)) {
+            throw notImplemented(instruction);
+        }
+
         switch (instruction.opcode()) {
             // Arithmetic. [zm 2.2.1] Addition, subtraction, multiplication,
             // division, and remainder are signed, and [zm 2.3.2] results out
@@ -445,22 +541,280 @@ public final class Interpreter {
 
             // Miscellany.
             case RANDOM -> randomNumber(instruction, a[0]);
-            // [zm op:quit] The only legal way to stop, since the starting
-            // routine can't return.
-            case QUIT -> quit = true;
-            // [zm op:restart] Everything back to the start except the
-            // transcript and fixed-pitch bits of Flags 2, which the state
-            // preserves.
-            case RESTART -> state.restart();
+            case QUIT -> {
+                // [zm op:quit] The only legal way to stop, since the starting
+                // routine can't return. Whatever is still buffered is shown
+                // and written first, and the screen gets its last look.
+                streams.flush();
+                display.finish();
+                quit = true;
+            }
+            case RESTART -> {
+                // [zm op:restart] Everything back to the start except the
+                // transcript and fixed-pitch bits of Flags 2, which the state
+                // preserves, and then [zm 6.1.3] the interpreter's own header
+                // fields are set again and the screen is as at the start of a
+                // game.
+                state.restart();
+                display.reset();
+                streams.reset();
+                describeInterpreterInHeader();
+            }
             // [zm op:nop] Never used by any Infocom game, apparently.
             case NOP -> { }
+            // [zm op:show_status] Redraws the Version 3 status line, and is to
+            // be treated as a nop where it appears by accident in later
+            // versions.
+            case SHOW_STATUS -> {
+                if (header.version() == 3) {
+                    showStatusLine(instruction);
+                }
+            }
+
+            // The screen. [zm 8.7] Versions 1 to 5, 7, and 8.
+            case SPLIT_WINDOW -> display.splitWindow(a[0]);
+            case SET_WINDOW -> {
+                // [zm op:set_window] Only 0 and 1 exist before Version 6.
+                if (a[0] > ScreenModel.UPPER) {
+                    reportRuntimeError(instruction, "there is no window " + a[0]);
+                } else {
+                    display.setWindow(a[0]);
+                }
+            }
+            case ERASE_WINDOW -> {
+                if (!display.eraseWindow(signed(a[0]))) {
+                    reportRuntimeError(instruction, "there is no window " + signed(a[0]));
+                }
+            }
+            case ERASE_LINE -> {
+                // [zm op:erase_line] Versions 4 and 5: only a value of 1 does
+                // anything.
+                if (a[0] == 1) {
+                    display.eraseLine();
+                }
+            }
+            case SET_CURSOR -> {
+                if (!display.setCursor(signed(a[0]), signed(a[1]))) {
+                    reportRuntimeError(instruction, "row %d, column %d is outside the upper window"
+                            .formatted(signed(a[0]), signed(a[1])));
+                }
+            }
+            case GET_CURSOR -> {
+                // [zm op:get_cursor] Row into word 0, column into word 1.
+                int[] cursor = display.cursor();
+                state.writeWord(a[0], cursor[0]);
+                state.writeWord(a[0] + 2, cursor[1]);
+            }
+            case SET_TEXT_STYLE -> {
+                if ((a[0] & ~0x0F) != 0) {
+                    reportRuntimeError(instruction, a[0] + " is not a text style");
+                }
+                display.setTextStyle(a[0]);
+            }
+            // [zm op:buffer_mode] 1 is on, 0 is off, and anything else is taken
+            // as on, as Frotz takes it.
+            case BUFFER_MODE -> display.setBuffering(a[0] != 0);
+            case SET_COLOUR -> {
+                if (!display.setColors(ScreenColor.of(signed(a[0])), ScreenColor.of(signed(a[1])))) {
+                    reportRuntimeError(instruction, "colors %d and %d are not both available in this version"
+                            .formatted(signed(a[0]), signed(a[1])));
+                }
+            }
+            case SET_TRUE_COLOUR -> {
+                if (!display.setTrueColors(signed(a[0]), signed(a[1]))) {
+                    reportRuntimeError(instruction, "true colors %d and %d are not both available in this version"
+                            .formatted(signed(a[0]), signed(a[1])));
+                }
+            }
+            case SET_FONT -> store(instruction, display.setFont(a[0]));
+            case PRINT_TABLE -> printTable(a);
+            // [zm op:print_unicode] [zm 7.5] To every stream, each in its own
+            // form.
+            case PRINT_UNICODE -> streams.printUnicode((char) a[0]);
+            case OUTPUT_STREAM -> selectOutputStream(instruction, a);
+            case CHECK_UNICODE -> checkUnicode(instruction, a[0]);
             // [zm 14.2.1] Extended opcodes from 30 up are ignored.
             case UNKNOWN -> { }
 
-            // The screen, the keyboard, sound, and saved games.
-            default -> throw new UnsupportedOperationException("At %04X, %s: %s is not implemented yet"
-                    .formatted(instruction.address(), instruction, instruction.name()));
+            // The keyboard, sound, saved games, and the Version 6 screen.
+            default -> throw notImplemented(instruction);
         }
+    }
+
+    private static UnsupportedOperationException notImplemented(Instruction instruction) {
+        return new UnsupportedOperationException("At %04X, %s: %s is not implemented yet"
+                .formatted(instruction.address(), instruction, instruction.name()));
+    }
+
+    // The opcodes Version 6 gives to its own screen model.
+    private static boolean isScreenOpcode(Instruction instruction) {
+        return switch (instruction.opcode()) {
+            case SPLIT_WINDOW, SET_WINDOW, ERASE_WINDOW, ERASE_LINE, SET_CURSOR, GET_CURSOR, SET_TEXT_STYLE,
+                    BUFFER_MODE, SET_COLOUR, SET_TRUE_COLOUR, SET_FONT, PRINT_TABLE, OUTPUT_STREAM -> true;
+            default -> false;
+        };
+    }
+
+    private void showStatusLine(Instruction instruction) {
+        // [zm 8.2.2] The location is the object in the first global, and the
+        // score and moves, or hours and minutes, are the next two. [zm 6.2]
+        // Globals are variables $10 upward.
+        int object = state.readGlobal(0x10);
+        String name = "";
+        if (object >= 1 && object <= objects.count()) {
+            name = objects.shortName(object);
+        } else {
+            reportRuntimeError(instruction, "the status line needs an object in global 0, not " + object);
+        }
+        boolean timeGame = header.version() == 3 && (header.flags1() & TIME_STATUS_LINE) != 0;
+        display.showStatusLine(name, timeGame, signed(state.readGlobal(0x11)), signed(state.readGlobal(0x12)));
+    }
+
+    private void printTable(int[] a) {
+        // [zm op:print_table] A rectangle of ZSCII text, width by height
+        // (height defaulting to 1), skipping skip characters between rows,
+        // spreading right and down from the cursor.
+        int address = a[0];
+        int width = a[1];
+        int height = a.length > 2 ? a[2] : 1;
+        int skip = a.length > 3 ? a[3] : 0;
+        int startColumn = display.tableColumn();
+
+        for (int row = 0; row < height; row++) {
+            if (row > 0) {
+                display.nextTableRow(startColumn);
+            }
+            for (int column = 0; column < width; column++) {
+                output.print(memory.readByte(address));
+                address = (address + 1) & 0xFFFF;
+            }
+            address = (address + skip) & 0xFFFF;
+        }
+    }
+
+    private void checkUnicode(Instruction instruction, int character) {
+        // [zm op:check_unicode] Bit 0 if the screen can print it, bit 1 if the
+        // keyboard can produce it. [zm 10.7] The keyboard only ever produces
+        // ZSCII, so a character can come in if the story's translation table
+        // has a code for it.
+        int result = 0;
+        if (display.canPrint((char) character)) {
+            result |= 1;
+        }
+        if (Zscii.fromUnicode((char) character, extraCharacters) != Zscii.NONE) {
+            result |= 2;
+        }
+        store(instruction, result);
+    }
+
+    private void selectOutputStream(Instruction instruction, int[] a) {
+        // [zm op:output_stream] A stream number, and for stream 3 the table to
+        // write into.
+        int number = signed(a[0]);
+        int table = a.length > 1 ? a[1] : 0;
+        switch (streams.select(number, table)) {
+            case UNKNOWN -> reportRuntimeError(instruction, "there is no output stream " + Math.abs(number));
+            // [zm 7.1.2.1.1] A seventeenth nesting of stream 3 halts the
+            // interpreter with an error message.
+            case TOO_DEEP -> throw fail(instruction,
+                    "Output stream 3 is already nested %d deep.".formatted(OutputStreams.MAX_MEMORY_DEPTH));
+            // [zm 7.6.5.2] A warning to the player, and otherwise nothing.
+            case UNAVAILABLE -> reportRuntimeError(instruction,
+                    number == 2 ? "no transcript file is available" : "no file is available to record commands");
+            case SELECTED -> { }
+        }
+    }
+
+    /**
+     * Sets the header fields that describe this interpreter, which the game
+     * reads to learn what it can ask for. Done at the start and [zm 6.1.3] again
+     * after a restart, since these are the fields [zm 11.1] marks Rst.
+     */
+    private void describeInterpreterInHeader() {
+        Screen screen = display.screen();
+        var can = screen.capabilities();
+        int version = header.version();
+
+        if (version <= 3) {
+            // [zm 8.2] Bit 4 is set when no status line can be shown,
+            // [zm 8.6.1.2] bit 5 when an upper window can be, and [zm 11.1.4]
+            // bit 6 when the default font is proportional. [zm 11.1] Bit 3 is
+            // the Tandy bit, set only when the player asks for it.
+            int flags = header.flags1();
+            flags = set(flags, STATUS_LINE_UNAVAILABLE, !can.contains(ScreenCapability.STATUS_LINE));
+            flags = set(flags, SCREEN_SPLITTING_AVAILABLE, can.contains(ScreenCapability.UPPER_WINDOW));
+            flags = set(flags, VARIABLE_PITCH_FONT_DEFAULT, can.contains(ScreenCapability.PROPORTIONAL_FONT));
+            flags = set(flags, TANDY, tandy);
+            header.setFlags1(flags);
+        } else {
+            // [zm 8.3.2] and [zm 8.3.3] Bit 0 for colors, [zm 8.7.1.1] bits 2
+            // and 3 for bold and italic, bit 4 for fixed pitch, and
+            // [zm 10.5.3] bit 7 for timed input, which no input offers yet.
+            int flags = header.flags1();
+            flags = set(flags, COLORS_AVAILABLE, version >= 5 && can.contains(ScreenCapability.COLORS));
+            flags = set(flags, BOLDFACE_AVAILABLE, can.contains(ScreenCapability.BOLD));
+            flags = set(flags, ITALIC_AVAILABLE, can.contains(ScreenCapability.ITALIC));
+            flags = set(flags, FIXED_SPACE_AVAILABLE, can.contains(ScreenCapability.FIXED_PITCH));
+            if (version == 6) {
+                // [zm 9.1.1] In Version 6, bit 5 says whether sound effects can
+                // be played, and [zm 8.8.6] bit 1 whether pictures can be shown.
+                flags = set(flags, SOUND_EFFECTS_AVAILABLE, false);
+                flags = set(flags, PICTURES_AVAILABLE, false);
+            }
+            flags = set(flags, TIMED_INPUT_AVAILABLE, false);
+            header.setFlags1(flags);
+
+            // [zm 11.1.3] The interpreter number, and [zm 11.1.3.1] a letter
+            // for the interpreter version.
+            header.setInterpreterNumber(interpreterNumber().number());
+            header.setInterpreterVersion('R');
+
+            // [zm 8.4] The screen's height and width.
+            header.setScreenHeightLines(Math.min(display.height(), 255));
+            header.setScreenWidthCharacters(Math.min(screen.width(), 255));
+        }
+
+        if (version >= 5 && version != 6) {
+            // [zm 8.4.2] Units are characters here, as the remarks on section 8
+            // recommend, so [zm 8.4.3] the size in units is the size in
+            // characters and [zm 8.1.1] a font is 1 by 1. [zm 8.3.3] The
+            // default colors, whether or not [zm 8.3.2] colors can be shown,
+            // since black and white are always a truthful pair.
+            header.setScreenWidthUnits(Math.min(screen.width(), 255));
+            header.setScreenHeightUnits(Math.min(display.height(), 255));
+            header.setFontWidthUnits(1);
+            header.setFontHeightUnits(1);
+            header.setDefaultBackgroundColor(screen.defaultBackground().number());
+            header.setDefaultForegroundColor(screen.defaultForeground().number());
+        }
+
+        // [zm 11.1.5] The revision of the standard obeyed.
+        header.setStandardRevision(1, 1);
+
+        // [zm 11.1.2] The interpreter clears the Flags 2 bits for what it can't
+        // give: [zm 8.1.5.1] pictures and the character graphics font in
+        // Version 5 (bit 3), [zm 10.3.1.1] the mouse (bit 5), [zm 9.1.2] sound
+        // effects (bit 7), and [zm 10.4.1.1] menus (bit 8). Bit 3 means
+        // [zm 8.8.6] pictures in Version 6.
+        int flags2 = header.flags2() & ~WANTS_MENUS & ~WANTS_MOUSE & ~WANTS_SOUND_EFFECTS;
+        boolean bit3 = version != 6 && can.contains(ScreenCapability.CHARACTER_GRAPHICS_FONT);
+        if (!bit3) {
+            flags2 &= ~WANTS_PICTURES;
+        }
+        header.setFlags2(flags2);
+
+        // [zm 11.1.7.3] The header extension: [zm 11.1.7.4] Flags 3 keeps only
+        // the bits for features provided, transparency in Version 6, and
+        // [zm 11.1.7.4.1] every unused bit is cleared; then the true colors
+        // behind the default colors. [zm 11.1.7.2] Writing past the end of the
+        // table, or without one, does nothing.
+        header.writeExtensionWord(4, header.flags3() & (version == 6 ? WANTS_TRANSPARENCY : 0));
+        header.writeExtensionWord(5, screen.defaultForeground().trueColor());
+        header.writeExtensionWord(6, screen.defaultBackground().trueColor());
+    }
+
+    private static int set(int flags, int bit, boolean on) {
+        return on ? flags | bit : flags & ~bit;
     }
 
     // [zm 4.6] The result goes into the variable the store byte names.
