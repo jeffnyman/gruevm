@@ -7,6 +7,7 @@ import io.github.jeffnyman.gruevm.zmachine.StoryBuilder;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,6 +23,12 @@ class MainTest {
 
     private int run(String... args) {
         return Main.run(args,
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+    }
+
+    private int play(String typed, boolean echo, String... args) {
+        return Main.run(args, new StringReader(typed), echo,
                 new PrintStream(out, true, StandardCharsets.UTF_8),
                 new PrintStream(err, true, StandardCharsets.UTF_8));
     }
@@ -178,6 +185,100 @@ class MainTest {
     @Test
     void explainsItsUsage() {
         assertEquals(2, run());
-        assertEquals("usage: gruevm <story-file>\n", err());
+        assertTrue(err().startsWith("usage: gruevm <story-file> [options]\n"), err());
+        assertTrue(err().contains("--commands <file>"), err());
+        assertTrue(err().contains("machines: dec20, apple2e, macintosh, amiga, atarist, ibmpc,\n"), err());
+    }
+
+    @Test
+    void refusesOptionsItCannotUse() throws IOException {
+        String file = story("test.z5", story(5).build()).toString();
+
+        assertEquals(2, run(file, "--seed", "0"));
+        assertEquals(2, run(file, "--interpreter", "vax"));
+        assertEquals(2, run(file, "--commands"));
+        assertEquals(2, run(file, "--loud"));
+    }
+
+    // The text buffer, clear of the objects and the dictionary.
+    private static final int TEXT = 0x2C0;
+
+    /**
+     * A Version 5 game that prints a prompt, reads a command, prints its first
+     * letter as the game stored it, and quits.
+     */
+    private Path game() throws IOException {
+        int[] code = {
+            0xE5, 0x7F, '>', // print_char '>'
+            0xE4, 0x0F, 0x02, 0xC0, 0x00, 0x00, 0x00, // aread #02C0 #0000 -> sp
+            0xD0, 0x1F, 0x02, 0xC2, 0x00, 0x00, // loadb #02C2 #00 -> sp
+            0xE5, 0xBF, 0x00, // print_char sp
+            0xBB, 0xBA, // new_line, quit
+        };
+        var builder = story(5).set(TEXT, 20);
+        for (int i = 0; i < code.length; i++) {
+            builder.set(START + i, code[i]);
+        }
+        return story("game.z5", builder.build());
+    }
+
+    @Test
+    void playsAGameFromTheConsoleAndShowsWhatWasPipedIn() throws IOException {
+        assertEquals(0, play("Look\n", true, game().toString(), "--run"));
+        assertEquals(">Look\nl\n", out());
+        assertEquals("", err());
+    }
+
+    @Test
+    void leavesTheEchoToATerminal() throws IOException {
+        assertEquals(0, play("Look\n", false, game().toString(), "--run"));
+        assertEquals(">l\n", out());
+    }
+
+    @Test
+    void playsCommandsFromAFileFirst() throws IOException {
+        Path commands = dir.resolve("commands.txt");
+        Files.writeString(commands, "Look\n");
+
+        assertEquals(0, play("", true, game().toString(), "--commands", commands.toString()));
+        assertEquals(">Look\nl\n", out());
+    }
+
+    @Test
+    void reportsACommandFileThatIsNotThere() throws IOException {
+        assertEquals(1, run(game().toString(), "--commands", dir.resolve("none.txt").toString()));
+        assertTrue(err().startsWith("gruevm: no such file: "), err());
+    }
+
+    @Test
+    void endsQuietlyWhenTheInputRunsOut() throws IOException {
+        assertEquals(0, play("", true, game().toString(), "--run"));
+        assertEquals(">", out());
+        assertEquals("\ngruevm: input ended after 1 instructions\n", err());
+    }
+
+    @Test
+    void stopsAtWhatIsNotImplementedYet() throws IOException {
+        Path file = story("sound.z5", story(5).set(START, 0xF5).set(START + 1, 0x7F).set(START + 2, 0x01).build());
+
+        assertEquals(3, play("", true, file.toString(), "--run"));
+        assertEquals("\ngruevm: stopped after 0 instructions: At 0380, sound_effect #01: sound_effect is not "
+                + "implemented yet\n", err());
+    }
+
+    @Test
+    void reportsTheGamesRuntimeErrors() throws IOException {
+        // set_window #02, then quit.
+        Path file = story("window.z5", story(5).set(START, 0xEB).set(START + 1, 0x7F).set(START + 2, 0x02)
+                .set(START + 3, 0xBA).build());
+
+        assertEquals(0, play("", true, file.toString(), "--run"));
+        assertEquals("gruevm: At 0380, set_window #02: there is no window 2\n", err());
+    }
+
+    @Test
+    void tracesEveryInstruction() throws IOException {
+        assertEquals(0, play("Look\n", true, game().toString(), "--trace"));
+        assertTrue(err().startsWith("00380  print_char #3E\n00383  aread #02C0 #0000 -> sp\n"), err());
     }
 }
