@@ -28,12 +28,15 @@ import io.github.jeffnyman.gruevm.zmachine.saves.Quetzal;
 import io.github.jeffnyman.gruevm.zmachine.saves.SavedGameException;
 import io.github.jeffnyman.gruevm.zmachine.saves.SavedState;
 import io.github.jeffnyman.gruevm.zmachine.saves.UndoHistory;
+import io.github.jeffnyman.gruevm.zmachine.screen.Display;
 import io.github.jeffnyman.gruevm.zmachine.screen.Screen;
-import io.github.jeffnyman.gruevm.zmachine.sound.Sound;
-import io.github.jeffnyman.gruevm.zmachine.sound.SoundModel;
 import io.github.jeffnyman.gruevm.zmachine.screen.ScreenCapability;
 import io.github.jeffnyman.gruevm.zmachine.screen.ScreenColor;
 import io.github.jeffnyman.gruevm.zmachine.screen.ScreenModel;
+import io.github.jeffnyman.gruevm.zmachine.screen.WindowedScreenModel;
+import io.github.jeffnyman.gruevm.zmachine.screen.ZWindow;
+import io.github.jeffnyman.gruevm.zmachine.sound.Sound;
+import io.github.jeffnyman.gruevm.zmachine.sound.SoundModel;
 import io.github.jeffnyman.gruevm.zmachine.streams.FileChooser;
 import io.github.jeffnyman.gruevm.zmachine.streams.OutputStreams;
 import io.github.jeffnyman.gruevm.zmachine.text.ZTextDecoder;
@@ -58,8 +61,8 @@ import java.util.Set;
  *
  * <p>Each step decodes the instruction at the program counter, moves the
  * program counter past it, evaluates the operands, and carries the opcode out.
- * The Version 6 screen isn't here yet:
- * an opcode that needs one of them stops the run with an
+ * Pictures aren't here yet, so a Version 6 game is told there are none, and
+ * Arcturus's picture band isn't either: draw_image stops the run with an
  * {@link UnsupportedOperationException} that names it, rather than guessing.
  */
 public final class Interpreter {
@@ -90,7 +93,9 @@ public final class Interpreter {
 
     private final ZMemory memory;
     private final StoryHeader header;
-    private final ScreenModel display;
+    private final Display display;
+    private final ScreenModel screenModel;
+    private final WindowedScreenModel windows;
     private final OutputStreams streams;
     private final Output output;
     private final InterpreterNumber interpreterNumber;
@@ -118,6 +123,7 @@ public final class Interpreter {
     // interval, the burned one having been the typing time.
     private int replayNimbleAt = -1;
     private MouseClick lastClick;
+    private int mouseWindow;
     private long instructionsExecuted;
 
     // [zm 6.1.1.3] How many interrupt routines are running, inside which
@@ -166,7 +172,21 @@ public final class Interpreter {
         this.tandy = tandy;
         header = new StoryHeader(memory);
         this.sound = new SoundModel(Objects.requireNonNull(sound, "sound"), header.version());
-        display = new ScreenModel(screen, header, memory);
+        // [zm 8.8] Version 6 has a screen model of its own; every other
+        // version shares one.
+        if (header.version() == 6) {
+            windows = new WindowedScreenModel(screen, header, memory);
+            // [zm 8.8.3.2.2.1] The interpreter number is 6, so the Zork Zero
+            // rule applies to that one story.
+            windows.setZorkZeroInterruptOrder(header.release() == 393 && header.serialCode().equals("890714"));
+            windows.setNewlineInterrupt(routine -> callInterrupt(routine));
+            screenModel = null;
+            display = windows;
+        } else {
+            screenModel = new ScreenModel(screen, header, memory);
+            windows = null;
+            display = screenModel;
+        }
         text = new ZTextDecoder(memory, header);
         encoder = ZTextEncoder.forStory(header, memory);
         extraCharacters = UnicodeTranslationTable.forStory(header, memory);
@@ -176,7 +196,18 @@ public final class Interpreter {
         state = new GameState(memory, header);
         streams = new OutputStreams(display, state, header, extraCharacters, files);
         output = streams;
+        resetMouse();
         describeInterpreterInHeader();
+
+        // [zm 8.3] A Version 6 interpreter going under the Amiga number must
+        // give all windows one pair of colors when running Infocom's games, and
+        // change every window's text when either color changes, as the Amiga's
+        // palette did. Infocom's Version 6 games are the ones with serial
+        // numbers from the 1980s.
+        if (windows != null && interpreterNumber() == InterpreterNumber.AMIGA
+                && header.serialCode().startsWith("8")) {
+            windows.setSharedColors(true);
+        }
     }
 
     /** The story's header. */
@@ -201,9 +232,19 @@ public final class Interpreter {
         commandFile = new CommandFile(commands, extraCharacters);
     }
 
-    /** The screen as the game sees it. */
-    public ScreenModel display() {
+    /** The screen as the game sees it, whichever model the version uses. */
+    public Display display() {
         return display;
+    }
+
+    /** [zm 8.7] The screen model of Versions 1 to 5, 7, and 8, or null in Version 6. */
+    public ScreenModel screenModel() {
+        return screenModel;
+    }
+
+    /** [zm 8.8] The screen model of Version 6, or null in the other versions. */
+    public WindowedScreenModel windows() {
+        return windows;
     }
 
     /** [zm 7] The output streams. */
@@ -387,9 +428,10 @@ public final class Interpreter {
             reportRuntimeError(instruction, "no transcript file is available");
         }
 
-        // The Version 6 screen is a model of its own, which isn't here yet.
-        if (header.version() == 6 && isScreenOpcode(instruction)) {
-            throw notImplemented(instruction);
+        // [zm 8.8] Version 6 has a screen model of its own, so its versions of
+        // the screen opcodes come first.
+        if (windows != null && executeWindowed(instruction, a)) {
+            return;
         }
 
         switch (instruction.opcode()) {
@@ -666,7 +708,7 @@ public final class Interpreter {
                 display.reset();
                 streams.reset();
                 sound.stopAll();
-                lastClick = null;
+                resetMouse();
                 describeInterpreterInHeader();
             }
             // [zm op:nop] Never used by any Infocom game, apparently.
@@ -682,17 +724,17 @@ public final class Interpreter {
             case INPUT_STREAM -> selectInputStream(instruction, a[0]);
 
             // The screen. [zm 8.7] Versions 1 to 5, 7, and 8.
-            case SPLIT_WINDOW -> display.splitWindow(a[0]);
+            case SPLIT_WINDOW -> screenModel.splitWindow(a[0]);
             case SET_WINDOW -> {
                 // [zm op:set_window] Only 0 and 1 exist before Version 6.
                 if (a[0] > ScreenModel.UPPER) {
                     reportRuntimeError(instruction, "there is no window " + a[0]);
                 } else {
-                    display.setWindow(a[0]);
+                    screenModel.setWindow(a[0]);
                 }
             }
             case ERASE_WINDOW -> {
-                if (!display.eraseWindow(signed(a[0]))) {
+                if (!screenModel.eraseWindow(signed(a[0]))) {
                     reportRuntimeError(instruction, "there is no window " + signed(a[0]));
                 }
             }
@@ -700,18 +742,18 @@ public final class Interpreter {
                 // [zm op:erase_line] Versions 4 and 5: only a value of 1 does
                 // anything.
                 if (a[0] == 1) {
-                    display.eraseLine();
+                    screenModel.eraseLine();
                 }
             }
             case SET_CURSOR -> {
-                if (!display.setCursor(signed(a[0]), signed(a[1]))) {
+                if (!screenModel.setCursor(signed(a[0]), signed(a[1]))) {
                     reportRuntimeError(instruction, "row %d, column %d is outside the upper window"
                             .formatted(signed(a[0]), signed(a[1])));
                 }
             }
             case GET_CURSOR -> {
                 // [zm op:get_cursor] Row into word 0, column into word 1.
-                int[] cursor = display.cursor();
+                int[] cursor = screenModel.cursor();
                 state.writeWord(a[0], cursor[0]);
                 state.writeWord(a[0] + 2, cursor[1]);
             }
@@ -725,18 +767,18 @@ public final class Interpreter {
             // as on, as Frotz takes it.
             case BUFFER_MODE -> display.setBuffering(a[0] != 0);
             case SET_COLOUR -> {
-                if (!display.setColors(ScreenColor.of(signed(a[0])), ScreenColor.of(signed(a[1])))) {
+                if (!screenModel.setColors(ScreenColor.of(signed(a[0])), ScreenColor.of(signed(a[1])))) {
                     reportRuntimeError(instruction, "colors %d and %d are not both available in this version"
                             .formatted(signed(a[0]), signed(a[1])));
                 }
             }
             case SET_TRUE_COLOUR -> {
-                if (!display.setTrueColors(signed(a[0]), signed(a[1]))) {
+                if (!screenModel.setTrueColors(signed(a[0]), signed(a[1]))) {
                     reportRuntimeError(instruction, "true colors %d and %d are not both available in this version"
                             .formatted(signed(a[0]), signed(a[1])));
                 }
             }
-            case SET_FONT -> store(instruction, display.setFont(a[0]));
+            case SET_FONT -> store(instruction, screenModel.setFont(a[0]));
             case PRINT_TABLE -> printTable(a);
             // [zm op:print_unicode] [zm 7.5] To every stream, each in its own
             // form.
@@ -754,23 +796,135 @@ public final class Interpreter {
 
             case SOUND_EFFECT -> soundEffect(instruction, a);
 
-            // The Version 6 screen.
+            // [zm 8.8] The rest of the Version 6 screen. These opcodes exist
+            // only in Version 6, so the windowed model is there.
+            // [zm 8.8.6] The game was told there are no pictures. Zork Zero
+            // draws them anyway, so the honest thing is to do nothing, as an
+            // interpreter without graphics always has.
+            case DRAW_PICTURE, ERASE_PICTURE -> { }
+            case PICTURE_DATA -> pictureData(instruction, a);
+            // [zm op:picture_table] Advance warning of pictures to come, which
+            // an interpreter may use to cache them and this one has no need to.
+            case PICTURE_TABLE -> { }
+            case SET_MARGINS -> {
+                if (!windows.setMargins(signed(a[0]), arg(a, 1), windowArg(a, 2))) {
+                    reportRuntimeError(instruction, "there is no window " + windowArg(a, 2));
+                }
+            }
+            case MOVE_WINDOW -> {
+                if (!windows.moveWindow(signed(a[0]), arg(a, 1), arg(a, 2))) {
+                    reportRuntimeError(instruction, "there is no window " + signed(a[0]));
+                }
+            }
+            case WINDOW_SIZE -> {
+                if (!windows.windowSize(signed(a[0]), arg(a, 1), arg(a, 2))) {
+                    reportRuntimeError(instruction, "there is no window " + signed(a[0]));
+                }
+            }
+            case WINDOW_STYLE -> {
+                if (!windows.windowStyle(signed(a[0]), arg(a, 1), arg(a, 2))) {
+                    reportRuntimeError(instruction, "there is no window " + signed(a[0]));
+                }
+            }
+            case GET_WIND_PROP -> {
+                Integer property = windows.property(signed(a[0]), signed(a[1]));
+                if (property == null) {
+                    reportRuntimeError(instruction,
+                            "window %d has no property %d".formatted(signed(a[0]), signed(a[1])));
+                }
+                store(instruction, property == null ? 0 : property & 0xFFFF);
+            }
+            case PUT_WIND_PROP -> {
+                if (!windows.putProperty(signed(a[0]), signed(a[1]), arg(a, 2))) {
+                    reportRuntimeError(instruction,
+                            "property %d of window %d cannot be written".formatted(signed(a[1]), signed(a[0])));
+                }
+            }
+            case SCROLL_WINDOW -> {
+                if (!windows.scrollWindow(signed(a[0]), arg(a, 1))) {
+                    reportRuntimeError(instruction, "there is no window " + signed(a[0]));
+                }
+            }
+            case READ_MOUSE -> {
+                // [zm op:read_mouse] The last click's y, x, and buttons, and a
+                // menu word that is always 0 since [zm 10.4] there are no menus.
+                state.writeWord(a[0], lastClick == null ? 0 : lastClick.y());
+                state.writeWord(a[0] + 2, lastClick == null ? 0 : lastClick.x());
+                state.writeWord(a[0] + 4, lastClick == null ? 0 : lastClick.buttons());
+                state.writeWord(a[0] + 6, 0);
+            }
+            // [zm op:mouse_window] Clicks outside this window are not
+            // reported; -1 lifts the restriction.
+            case MOUSE_WINDOW -> mouseWindow = signed(a[0]);
+            // [zm 10.4.1.1] Menus are not offered, and the branch says the
+            // menu was not made.
+            case MAKE_MENU -> branch(instruction, false);
+            case PRINT_FORM -> printForm(a[0]);
+            // [zm 8.8.7] An interpreter is free to ignore this and act as if
+            // buffering is always 0, which is the old state returned.
+            case BUFFER_SCREEN -> store(instruction, 0);
+
             default -> throw notImplemented(instruction);
         }
+    }
+
+    // [zm 8.8] The screen opcodes as Version 6 has them, with a window operand
+    // where the other versions have none.
+    private boolean executeWindowed(Instruction instruction, int[] a) {
+        switch (instruction.opcode()) {
+            case SPLIT_WINDOW -> windows.splitWindow(signed(a[0]));
+            case SET_WINDOW -> {
+                if (!windows.setWindow(signed(a[0]))) {
+                    reportRuntimeError(instruction, "there is no window " + signed(a[0]));
+                }
+            }
+            case ERASE_WINDOW -> {
+                if (!windows.eraseWindow(signed(a[0]))) {
+                    reportRuntimeError(instruction, "there is no window " + signed(a[0]));
+                }
+            }
+            case ERASE_LINE -> windows.eraseLine(signed(a[0]));
+            case SET_CURSOR -> {
+                if (!windows.setCursor(signed(a[0]), arg(a, 1), windowArg(a, 2))) {
+                    reportRuntimeError(instruction, "there is no window " + arg(a, 2));
+                }
+            }
+            case GET_CURSOR -> {
+                // [zm op:get_cursor] y into word 0, x into word 1.
+                int[] cursor = windows.cursor();
+                state.writeWord(a[0], cursor[0] & 0xFFFF);
+                state.writeWord(a[0] + 2, cursor[1] & 0xFFFF);
+            }
+            case SET_TEXT_STYLE -> {
+                if ((a[0] & ~0x0F) != 0) {
+                    reportRuntimeError(instruction, a[0] + " is not a text style");
+                }
+                windows.setTextStyle(a[0]);
+            }
+            case BUFFER_MODE -> windows.setBuffering(a[0] != 0);
+            case SET_COLOUR -> {
+                if (!windows.setColors(ScreenColor.of(signed(a[0])), ScreenColor.of(signed(a[1])), windowArg(a, 2))) {
+                    reportRuntimeError(instruction, "colors %d and %d cannot be set for window %d"
+                            .formatted(signed(a[0]), signed(a[1]), windowArg(a, 2)));
+                }
+            }
+            case SET_TRUE_COLOUR -> {
+                if (!windows.setTrueColors(signed(a[0]), signed(a[1]), windowArg(a, 2))) {
+                    reportRuntimeError(instruction, "true colors %d and %d cannot be set for window %d"
+                            .formatted(signed(a[0]), signed(a[1]), windowArg(a, 2)));
+                }
+            }
+            case SET_FONT -> store(instruction, windows.setFont(signed(a[0]), windowArg(a, 1)) & 0xFFFF);
+            default -> {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static UnsupportedOperationException notImplemented(Instruction instruction) {
         return new UnsupportedOperationException("At %04X, %s: %s is not implemented yet"
                 .formatted(instruction.address(), instruction, instruction.name()));
-    }
-
-    // The opcodes Version 6 gives to its own screen model.
-    private static boolean isScreenOpcode(Instruction instruction) {
-        return switch (instruction.opcode()) {
-            case SPLIT_WINDOW, SET_WINDOW, ERASE_WINDOW, ERASE_LINE, SET_CURSOR, GET_CURSOR, SET_TEXT_STYLE,
-                    BUFFER_MODE, SET_COLOUR, SET_TRUE_COLOUR, SET_FONT, PRINT_TABLE, OUTPUT_STREAM -> true;
-            default -> false;
-        };
     }
 
     private void read(Instruction instruction, int[] a) {
@@ -821,7 +975,7 @@ public final class Interpreter {
                 timer(a.length > 2 ? a[2] : 0, a.length > 3 ? a[3] : 0));
         boolean[] replayed = new boolean[1];
         LineInput line = readLine(request, replayed);
-        display.inputEnded(!replayed[0] && line.terminator() == Zscii.NEWLINE);
+        display.inputEnded(replayed[0] ? null : line);
 
         // [zm op:read] The text is reduced to lower case, and [zm 10.7.2] only
         // characters defined for both input and output can be stored, so
@@ -967,6 +1121,13 @@ public final class Interpreter {
         } else {
             closeCommandFile();
             line = input.readLine(request);
+
+            // [zm 10.3.4] A click outside the mouse window isn't reported, so a
+            // command it ended goes on being typed.
+            while (Zscii.isClick(line.terminator()) && !clickCounts(input.lastClick())) {
+                line = input.readLine(new LineInputRequest(request.maxLength(), line.text(),
+                        request.terminators(), request.timer()));
+            }
             if (Zscii.isClick(line.terminator())) {
                 noteClick(input.lastClick());
             }
@@ -1005,6 +1166,11 @@ public final class Interpreter {
 
         closeCommandFile();
         int key = input.readKey(timer);
+
+        // [zm 10.3.4] A click outside the mouse window isn't reported.
+        while (Zscii.isClick(key) && !clickCounts(input.lastClick())) {
+            key = input.readKey(timer);
+        }
         if (Zscii.isClick(key)) {
             noteClick(input.lastClick());
         }
@@ -1029,6 +1195,24 @@ public final class Interpreter {
             commandFile.takeTimeout();
         }
         return true;
+    }
+
+    // [zm 10.3.4] In Version 6 the mouse may be confined to a window, and a
+    // click elsewhere is as if it hadn't happened.
+    private boolean clickCounts(MouseClick click) {
+        if (click == null || windows == null || mouseWindow < 0 || mouseWindow >= WindowedScreenModel.WINDOW_COUNT) {
+            return true;
+        }
+        ZWindow window = windows.window(mouseWindow);
+        return click.x() >= window.x() && click.x() < window.right()
+                && click.y() >= window.y() && click.y() < window.bottom();
+    }
+
+    // [zm op:mouse_window] The mouse starts confined to window 1 in Version 6,
+    // and free elsewhere.
+    private void resetMouse() {
+        mouseWindow = header.version() == 6 ? 1 : -1;
+        lastClick = null;
     }
 
     // [zm 10.3.2] A click's position goes into the header extension, and stays
@@ -1087,7 +1271,37 @@ public final class Interpreter {
             reportRuntimeError(instruction, "the status line needs an object in global 0, not " + object);
         }
         boolean timeGame = header.version() == 3 && (header.flags1() & TIME_STATUS_LINE) != 0;
-        display.showStatusLine(name, timeGame, signed(state.readGlobal(0x11)), signed(state.readGlobal(0x12)));
+        screenModel.showStatusLine(name, timeGame, signed(state.readGlobal(0x11)), signed(state.readGlobal(0x12)));
+    }
+
+    private void pictureData(Instruction instruction, int[] a) {
+        // [zm op:picture_data] For picture 0, how many pictures there are and
+        // the picture file's release number, and a branch if there are any;
+        // for another, its height and width and a branch if it exists. With no
+        // pictures, there are none of either.
+        int array = a.length > 1 ? a[1] : 0;
+        if (a[0] == 0) {
+            state.writeWord(array, 0);
+            state.writeWord(array + 2, 0);
+        }
+        branch(instruction, false);
+    }
+
+    private void printForm(int table) {
+        // [zm op:print_form] Lines, each a word holding a character count
+        // followed by that many bytes of text, ended by a zero word.
+        int at = table;
+        while (true) {
+            int length = memory.readWord(at);
+            if (length == 0) {
+                break;
+            }
+            at += 2;
+            for (int i = 0; i < length; i++) {
+                output.print(memory.readByte(at++));
+            }
+            output.print(Zscii.NEWLINE);
+        }
     }
 
     private void printTable(int[] a) {
@@ -1129,10 +1343,17 @@ public final class Interpreter {
 
     private void selectOutputStream(Instruction instruction, int[] a) {
         // [zm op:output_stream] A stream number, and for stream 3 the table to
-        // write into.
+        // write into. In Version 6 a third operand asks for the text wrapped as
+        // the window of that number would wrap it, or to a width in units when
+        // negative.
         int number = signed(a[0]);
         int table = a.length > 1 ? a[1] : 0;
-        switch (streams.select(number, table)) {
+        int lineWidth = OutputStreams.NO_LINE_WIDTH;
+        if (a.length > 2 && windows != null) {
+            int width = signed(a[2]);
+            lineWidth = width < 0 ? -width : windows.textWidth(width);
+        }
+        switch (streams.select(number, table, lineWidth)) {
             case UNKNOWN -> reportRuntimeError(instruction, "there is no output stream " + Math.abs(number));
             // [zm 7.1.2.1.1] A seventeenth nesting of stream 3 halts the
             // interpreter with an error message.
@@ -1192,6 +1413,17 @@ public final class Interpreter {
             // [zm 8.4] The screen's height and width.
             header.setScreenHeightLines(Math.min(display.height(), 255));
             header.setScreenWidthCharacters(Math.min(screen.width(), 255));
+        }
+
+        if (windows != null) {
+            // [zm 8.8.1] In Version 6 the screen is measured in units, which
+            // are whatever the frontend's font makes them, so [zm 8.4.3] the
+            // size in units is the size in characters times the font size, and
+            // [zm 8.1.1] the font size is written as the frontend reports it.
+            header.setScreenWidthUnits(Math.min(windows.unitsWide(), 0xFFFF));
+            header.setScreenHeightUnits(Math.min(windows.unitsHigh(), 0xFFFF));
+            header.setFontWidthUnits(Math.min(windows.fontWidth(), 255));
+            header.setFontHeightUnits(Math.min(windows.fontHeight(), 255));
         }
 
         if (version >= 5 && version != 6) {
@@ -1462,7 +1694,7 @@ public final class Interpreter {
         state.restore(saved);
         describeInterpreterInHeader();
         if (header.version() == 3) {
-            display.splitWindow(0);
+            screenModel.splitWindow(0);
         }
 
         int pc = state.programCounter();
@@ -1835,6 +2067,16 @@ public final class Interpreter {
     }
 
     // [zm 2.2] The top bit is the sign bit.
+    // An optional operand, signed, or 0 when it wasn't given.
+    private static int arg(int[] a, int index) {
+        return a.length > index ? signed(a[index]) : 0;
+    }
+
+    // [zm 8.8.3] An optional window operand, or the current window.
+    private static int windowArg(int[] a, int index) {
+        return a.length > index ? signed(a[index]) : WindowedScreenModel.CURRENT_WINDOW;
+    }
+
     private static int signed(int value) {
         return (short) value;
     }

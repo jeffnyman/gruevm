@@ -2,6 +2,7 @@ package io.github.jeffnyman.gruevm.zmachine.screen;
 
 import io.github.jeffnyman.gruevm.zmachine.StoryHeader;
 import io.github.jeffnyman.gruevm.zmachine.ZMemory;
+import io.github.jeffnyman.gruevm.zmachine.input.LineInput;
 import io.github.jeffnyman.gruevm.zmachine.text.UnicodeTranslationTable;
 import io.github.jeffnyman.gruevm.zmachine.text.Zscii;
 import java.util.ArrayList;
@@ -17,7 +18,7 @@ import java.util.Objects;
  * colors, font, and buffering) and hands the frontend's {@link Screen} what it
  * has to show.
  */
-public final class ScreenModel {
+public final class ScreenModel implements Display {
     /** [zm 8.7.2] The lower window's number. */
     public static final int LOWER = 0;
     /** [zm 8.7.2] The upper window's number. */
@@ -56,6 +57,7 @@ public final class ScreenModel {
     }
 
     /** The frontend's screen. */
+    @Override
     public Screen screen() {
         return screen;
     }
@@ -66,8 +68,15 @@ public final class ScreenModel {
     }
 
     /** [zm 8.4] The height in lines. */
+    @Override
     public int height() {
         return Math.max(screen.height(), 1);
+    }
+
+    /** [zm 8.4.2] Units are characters before Version 6, so a character is 1 unit wide. */
+    @Override
+    public int fontWidth() {
+        return 1;
     }
 
     /** The upper window. */
@@ -81,16 +90,19 @@ public final class ScreenModel {
     }
 
     /** The window text goes to: {@link #LOWER} or {@link #UPPER}. */
+    @Override
     public int currentWindow() {
         return currentWindow;
     }
 
     /** [zm 7.1.1.1] Whether text printed now belongs in a transcript, which only the lower window's does. */
+    @Override
     public boolean echoesToTranscript() {
         return currentWindow == LOWER;
     }
 
     /** [zm op:print_table] The column a table starts in. */
+    @Override
     public int tableColumn() {
         return upperWindow.cursorColumn();
     }
@@ -137,6 +149,7 @@ public final class ScreenModel {
     }
 
     /** The screen as at the start of a game. */
+    @Override
     public void reset() {
         // The word still being gathered has already been printed by the game,
         // so it's written out rather than dropped. Infocom's own ZIP test ends
@@ -153,6 +166,7 @@ public final class ScreenModel {
     }
 
     /** Prints a ZSCII code. */
+    @Override
     public void print(int zscii) {
         if (zscii == Zscii.NEWLINE) {
             newLine();
@@ -180,11 +194,13 @@ public final class ScreenModel {
     }
 
     /** [zm op:print_unicode] Prints a Unicode character, or a question mark if the screen can't. */
+    @Override
     public void printUnicode(char character) {
         print(canPrint(character) ? character : '?');
     }
 
     /** [zm op:check_unicode] Whether the screen can show {@code character}. */
+    @Override
     public boolean canPrint(char character) {
         return screen.canPrint(character) && !Character.isISOControl(character);
     }
@@ -339,11 +355,13 @@ public final class ScreenModel {
     }
 
     /** [zm op:set_text_style] Adds a style, or with 0 clears them all. */
+    @Override
     public void setTextStyle(int newStyle) {
         style = newStyle == 0 ? TextAttributes.ROMAN : style | (newStyle & 0x0F);
     }
 
     /** [zm op:buffer_mode] Turns buffering on or off. */
+    @Override
     public void setBuffering(boolean enabled) {
         flushWord();
         buffering = enabled;
@@ -410,6 +428,7 @@ public final class ScreenModel {
     }
 
     /** [zm op:print_table] Moves to the next row of a table, which starts at {@code startColumn}. */
+    @Override
     public void nextTableRow(int startColumn) {
         if (currentWindow == UPPER) {
             flushWord();
@@ -441,6 +460,7 @@ public final class ScreenModel {
      * @param suppressPaging whether the input comes from a file of commands,
      *     with nobody to page for
      */
+    @Override
     public void prepareForInput(boolean suppressPaging) {
         flushWord();
         linesSincePause = 0;
@@ -450,22 +470,27 @@ public final class ScreenModel {
     }
 
     /**
-     * Input has ended. A line ended by a newline leaves the lower window at the
-     * start of the next line.
+     * Input has ended. A line the player ended with a newline leaves the lower
+     * window at the start of the next line, where the frontend's echo left it.
+     * Input played from a file was printed by the model itself and needs
+     * nothing here.
      */
-    public void inputEnded(boolean endedByNewline) {
-        if (endedByNewline && currentWindow == LOWER) {
+    @Override
+    public void inputEnded(LineInput typed) {
+        if (typed != null && typed.terminator() == Zscii.NEWLINE && currentWindow == LOWER) {
             lowerColumn = 0;
         }
     }
 
     /** Shows whatever is waiting to be shown. */
+    @Override
     public void flush() {
         flushWord();
         sync();
     }
 
     /** [zm op:quit] The game is over: everything is shown, and it's a pause. */
+    @Override
     public void finish() {
         flushWord();
         upperChanged = true;

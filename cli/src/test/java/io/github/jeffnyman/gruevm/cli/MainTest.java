@@ -259,14 +259,13 @@ class MainTest {
 
     @Test
     void stopsAtWhatIsNotImplementedYet() throws IOException {
-        // [zm 5.4] The main routine at $380, with no locals, whose first
-        // instruction is mouse_window #01, which belongs to the Version 6
-        // screen.
-        Path file = story("mouse.z6", story(6).word(0x06, START / 4).set(START, 0).set(START + 1, 0xBE)
-                .set(START + 2, 0x17).set(START + 3, 0x7F).set(START + 4, 0x01).build());
+        // [arc opcode] draw_image #01 #01, the Arcturus extension that draws a
+        // picture band.
+        Path file = story("image.z5", story(5).set(START, 0xBE).set(START + 1, 0x80).set(START + 2, 0x5F)
+                .set(START + 3, 0x01).set(START + 4, 0x01).build());
 
         assertEquals(3, play("", true, file.toString(), "--run"));
-        assertEquals("\ngruevm: stopped after 0 instructions: At 0381, mouse_window #01: mouse_window is not "
+        assertEquals("\ngruevm: stopped after 0 instructions: At 0380, draw_image #01 #01: draw_image is not "
                 + "implemented yet\n", err());
     }
 

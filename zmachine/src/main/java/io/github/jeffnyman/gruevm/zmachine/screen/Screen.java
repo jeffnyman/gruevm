@@ -17,6 +17,19 @@ public interface Screen {
     /** [zm 8.4] The height in lines, where 255 means infinite. */
     int height();
 
+    /**
+     * [zm 8.8.1] A character's width in units, which a Version 6 game lays
+     * out by. A terminal's units are its cells.
+     */
+    default int fontWidth() {
+        return 1;
+    }
+
+    /** [zm 8.8.1] A character's height in units. */
+    default int fontHeight() {
+        return 1;
+    }
+
     /** What the screen can show. */
     Set<ScreenCapability> capabilities();
 
@@ -54,4 +67,7 @@ public interface Screen {
 
     /** The upper window or status line has changed, or the game has paused with them showing. */
     void updateUpperWindow(ScreenModel model);
+
+    /** [zm 8.8] Version 6's windows have changed, or the game has paused with them showing. */
+    default void updateWindows(WindowedScreenModel model) {}
 }
