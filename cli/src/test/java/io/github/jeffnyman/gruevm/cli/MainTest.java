@@ -281,4 +281,80 @@ class MainTest {
         assertEquals(0, play("Look\n", true, game().toString(), "--trace"));
         assertTrue(err().startsWith("00380  print_char #3E\n00383  aread #02C0 #0000 -> sp\n"), err());
     }
+
+    private Path script(String commands) throws IOException {
+        game();
+        Path script = dir.resolve("test.accept");
+        Files.writeString(script, "! SEED=1\n! GAME=game.z5\n" + commands);
+        return script;
+    }
+
+    @Test
+    void recordsAScriptsFirstPlayAndChecksTheNext() throws IOException {
+        Path script = script("look\n");
+
+        assertEquals(0, run("--accept", script.toString()));
+        assertEquals(">look\nl\n\ngruevm: test.accept: recorded test.expected, which later runs will be checked "
+                + "against\n", out());
+        assertEquals(">look\nl\n", Files.readString(dir.resolve("test.expected")));
+
+        out.reset();
+        assertEquals(0, run("--accept", script.toString()));
+        assertEquals(">look\nl\n\ngruevm: test.accept: passed\n", out());
+        assertEquals("", err());
+    }
+
+    @Test
+    void saysWhereAPlayDiffersFromItsRecording() throws IOException {
+        Path script = script("look\n");
+        Files.writeString(dir.resolve("test.expected"), ">look\nk\n");
+
+        assertEquals(1, run("--accept", script.toString()));
+        assertEquals("""
+                gruevm: test.accept: the play differs from what was recorded
+                line 2 of test.expected differs, while playing line 3 of the script, "look"
+                  expected: k
+                  actual:   l
+                If the change is meant, run again with --update.
+                """, err());
+    }
+
+    @Test
+    void recordsAfreshWhenAsked() throws IOException {
+        Path script = script("look\n");
+        Files.writeString(dir.resolve("test.expected"), ">look\nk\n");
+
+        assertEquals(0, run("--accept", script.toString(), "--update"));
+        assertTrue(out().endsWith("\ngruevm: test.accept: updated test.expected\n"), out());
+        assertEquals(">look\nl\n", Files.readString(dir.resolve("test.expected")));
+    }
+
+    @Test
+    void handsTheGameOverWhereTheScriptEnds() throws IOException {
+        Path script = script("");
+
+        assertEquals(0, play("Look\n", true, "--accept", script.toString(), "--resume"));
+        assertEquals(">Look\nl\n", out());
+        assertEquals("\ngruevm: the script has ended; the game is yours from here\n", err());
+        assertTrue(Files.notExists(dir.resolve("test.expected")));
+    }
+
+    @Test
+    void reportsAScriptItCannotUse() throws IOException {
+        assertEquals(1, run("--accept", dir.resolve("none.accept").toString()));
+        assertTrue(err().startsWith("gruevm: no such file: "), err());
+
+        err.reset();
+        Path broken = dir.resolve("broken.accept");
+        Files.writeString(broken, "! SEED=1\n");
+        assertEquals(1, run("--accept", broken.toString()));
+        assertEquals("gruevm: broken.accept: no GAME directive names the story file\n", err());
+    }
+
+    @Test
+    void explainsTheAcceptCommandsUsage() {
+        assertEquals(2, run("--accept"));
+        assertEquals(2, run("--accept", "test.accept", "--loud"));
+        assertTrue(err().contains("gruevm --accept <script> [--update | --resume]"), err());
+    }
 }
