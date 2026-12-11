@@ -3,8 +3,12 @@ package io.github.jeffnyman.gruevm.accept;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import io.github.jeffnyman.gruevm.core.story.LoadedStory;
+import io.github.jeffnyman.gruevm.core.story.StoryFormat;
+import io.github.jeffnyman.gruevm.core.story.StoryLoader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -51,8 +55,11 @@ class RezrovScriptsTest {
                 continue;
             }
 
-            if (!Files.isRegularFile(script.gamePath())
-                    || AcceptanceRun.kindOf(Files.readAllBytes(script.gamePath())) != AcceptanceRun.StoryKind.Z_MACHINE) {
+            // Passed over: a game that isn't there, or isn't for the Z-Machine
+            // once it's out of any Blorb it came in.
+            LoadedStory story = StoryLoader.load(script.gamePath(), script.blorbPath(),
+                    new PrintStream(OutputStream.nullOutputStream()));
+            if (story == null || story.format() != StoryFormat.Z_MACHINE) {
                 continue;
             }
             if (!Files.isRegularFile(script.expectedPath())) {
