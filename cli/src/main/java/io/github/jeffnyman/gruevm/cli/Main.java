@@ -3,8 +3,10 @@ package io.github.jeffnyman.gruevm.cli;
 import io.github.jeffnyman.gruevm.zmachine.Story;
 import io.github.jeffnyman.gruevm.zmachine.StoryFormatException;
 import io.github.jeffnyman.gruevm.zmachine.StoryHeader;
+import io.github.jeffnyman.gruevm.zmachine.lexing.DictionaryTable;
 import io.github.jeffnyman.gruevm.zmachine.objects.ObjectTable;
 import io.github.jeffnyman.gruevm.zmachine.text.ZTextDecoder;
+import io.github.jeffnyman.gruevm.zmachine.text.ZTextEncoder;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Path;
@@ -82,5 +84,13 @@ public final class Main {
         if (objects.count() > 0) {
             out.println("  %d objects, the first named \"%s\"".formatted(objects.count(), objects.shortName(1)));
         }
+
+        var dictionary = DictionaryTable.standard(story.memory(), header, text,
+                ZTextEncoder.forStory(header, story.memory()));
+        var separators = new StringBuilder();
+        for (byte separator : dictionary.wordSeparators()) {
+            separators.append((char) (separator & 0xFF));
+        }
+        out.println("  %d dictionary words, separators %s".formatted(dictionary.count(), separators));
     }
 }
