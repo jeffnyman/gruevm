@@ -49,6 +49,7 @@ public final class Main {
               --commands <file>        take commands from a file before the console
               --transcript <file>      write the transcript the game keeps to a file
               --record <file>          write the commands typed to a file
+              --save <file>            save to and restore from this file, unasked
               --seed <number>          seed the game's random numbers, so a play repeats
               --interpreter <machine>  tell the game which machine it is running on
               --tandy                  set the Tandy bit for a Version 1 to 3 game
@@ -186,7 +187,7 @@ public final class Main {
         var interpreter = new Interpreter(story.memory(), new TextWriterScreen(screen),
                 new ConsoleInput(console, echoInput ? screen : null, header.version(), extraCharacters),
                 options.seed > 0 ? new ZMachineRandom(options.seed) : new ZMachineRandom(),
-                new ConsoleFiles(options.transcript, options.record, console, err),
+                new ConsoleFiles(options.transcript, options.record, options.save, console, err),
                 options.machine, options.tandy);
 
         try {
@@ -298,6 +299,7 @@ public final class Main {
         String commands;
         String transcript;
         String record;
+        String save;
         int seed;
         InterpreterNumber machine;
 
@@ -320,6 +322,7 @@ public final class Main {
                     case "--commands" -> options.commands = value;
                     case "--transcript" -> options.transcript = value;
                     case "--record" -> options.record = value;
+                    case "--save" -> options.save = value;
                     case "--seed" -> options.seed = value == null ? 0 : parsePositive(value);
                     case "--interpreter" -> options.machine = value == null
                             ? null
@@ -332,7 +335,7 @@ public final class Main {
                 // Every option that takes a value needs a good one, and asks
                 // for the game to be played.
                 switch (args[i]) {
-                    case "--commands", "--transcript", "--record", "--seed", "--interpreter" -> {
+                    case "--commands", "--transcript", "--record", "--save", "--seed", "--interpreter" -> {
                         boolean good = switch (args[i]) {
                             case "--seed" -> options.seed > 0;
                             case "--interpreter" -> options.machine != null;

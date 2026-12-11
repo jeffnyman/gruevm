@@ -357,4 +357,48 @@ class MainTest {
         assertEquals(2, run("--accept", "test.accept", "--loud"));
         assertTrue(err().contains("gruevm --accept <script> [--update | --resume]"), err());
     }
+
+    // Restores if it can and prints the result, then saves and prints that:
+    // "01" on a first play, and "2" once there's a game to come back to.
+    private Path savingGame() throws IOException {
+        int[] code = {
+            0xBE, 0x01, 0xFF, 0x00, // restore -> sp
+            0xE6, 0xBF, 0x00, // print_num sp
+            0xBE, 0x00, 0xFF, 0x00, // save -> sp
+            0xE6, 0xBF, 0x00, // print_num sp
+            0xBA, // quit
+        };
+        var builder = story(5);
+        for (int i = 0; i < code.length; i++) {
+            builder.set(START + i, code[i]);
+        }
+        return story("saving.z5", builder.build());
+    }
+
+    @Test
+    void savesToAndRestoresFromTheFileNamedWithoutAsking() throws IOException {
+        Path game = savingGame();
+        Path saved = dir.resolve("game.sav");
+
+        assertEquals(0, play("", false, game.toString(), "--save", saved.toString()));
+        assertEquals("01", out());
+        assertEquals("FORM", new String(Files.readAllBytes(saved), 0, 4, StandardCharsets.US_ASCII));
+
+        out.reset();
+        assertEquals(0, play("", false, game.toString(), "--save", saved.toString()));
+        assertEquals("2", out());
+        assertEquals("", err());
+    }
+
+    @Test
+    void asksWhereToSaveAndRestoreOtherwise() throws IOException {
+        Path saved = dir.resolve("asked.sav");
+
+        // A restore from a file that isn't there only fails.
+        assertEquals(0, play(dir.resolve("none.sav") + "\n" + saved + "\n", false, savingGame().toString(),
+                "--run"));
+        assertEquals("01", out());
+        assertEquals("Restore from: Save to: ", err());
+        assertTrue(Files.exists(saved));
+    }
 }
