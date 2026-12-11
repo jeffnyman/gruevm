@@ -52,10 +52,13 @@ class MainTest {
                 // entries, and none of them.
                 .word(0x08, DICTIONARY).set(DICTIONARY, 3)
                 .set(DICTIONARY + 1, '.').set(DICTIONARY + 2, ',').set(DICTIONARY + 3, '"')
-                .set(DICTIONARY + 4, 9);
+                .set(DICTIONARY + 4, 9)
+                // Execution starts with a quit at 0x380.
+                .word(0x06, START).set(START, 0xBA);
     }
 
     private static final int DICTIONARY = 0x2E0;
+    private static final int START = 0x380;
 
     private Path story(String name, byte[] bytes) throws IOException {
         Path file = dir.resolve(name);
@@ -72,9 +75,10 @@ class MainTest {
                 test.z3: ZMachine
                   version 3, release 88, serial 840726
                   dynamic memory to 0300, high memory from 0300, 1024 bytes on disk
-                  declared length 1024, checksum 0113 matches
+                  declared length 1024, checksum 01CD matches
                   1 objects, the first named ""
                   0 dictionary words, separators .,"
+                  first instruction at 0380: quit
                 """, out());
         assertEquals("", err());
     }
@@ -108,6 +112,27 @@ class MainTest {
         assertEquals(1, run(file.toString()));
         assertTrue(out().contains("  declared length 1024"), out());
         assertEquals("gruevm: The text uses an abbreviation, but the story file has no abbreviations table.\n", err());
+    }
+
+    @Test
+    void startsInsideTheMainRoutineInVersion6() throws IOException {
+        // The packed address $D0 is the routine at 0x340, which has two locals
+        // and no initial values, so its code begins at 0x341.
+        Path file = story("arthur.z6", story(6)
+                .word(0x06, 0xD0).set(0x340, 2).set(0x341, 0xBB)
+                .build());
+
+        assertEquals(0, run(file.toString()));
+        assertTrue(out().endsWith("\n  first instruction at 0341: new_line\n"), out());
+    }
+
+    @Test
+    void reportsAFirstInstructionItCannotDecode() throws IOException {
+        Path file = story("illegal.z3", story(3).set(START, 0xBE).build());
+
+        assertEquals(1, run(file.toString()));
+        assertTrue(out().contains("\n  0 dictionary words"), out());
+        assertEquals("gruevm: The instruction at 0380 uses 0OP:190, which does not exist in Version 3.\n", err());
     }
 
     @Test
