@@ -43,6 +43,27 @@ public final class StoryBuilder {
         return this;
     }
 
+    /**
+     * Packs {@code zCharacters} three to a word at {@code address}, padding the
+     * last word with 5s and setting the end bit on it, as [zm 3.2] and [zm
+     * 3.7] describe.
+     */
+    public StoryBuilder zText(int address, int... zCharacters) {
+        int words = Math.max(1, (zCharacters.length + 2) / 3);
+        for (int w = 0; w < words; w++) {
+            int word = 0;
+            for (int i = 0; i < 3; i++) {
+                int index = (w * 3) + i;
+                word = (word << 5) | (index < zCharacters.length ? zCharacters[index] : 5);
+            }
+            if (w == words - 1) {
+                word |= 0x8000;
+            }
+            word(address + (w * 2), word);
+        }
+        return this;
+    }
+
     /** Sets the release number. */
     public StoryBuilder release(int release) {
         return word(0x02, release);
