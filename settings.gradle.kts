@@ -1,3 +1,3 @@
 rootProject.name = "gruevm"
 
-include("core", "zmachine", "cli")
+include("core", "zmachine", "accept", "cli")
